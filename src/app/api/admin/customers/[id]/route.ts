@@ -38,7 +38,7 @@ export async function GET(_request:Request,context:{params:Promise<{id:string}>}
   if(!await getAdminIdentity())return NextResponse.json({ok:false},{status:401});
   const {id}=await context.params,db=await getDatabase();
   const [account,documents,locations,contacts,orders]=await Promise.all([
-    db.query(`SELECT o.*,u.id AS user_id,u.email,u.display_name AS contact_name,u.status AS user_status,u.must_change_password,
+    db.query(`SELECT o.*,u.id AS user_id,COALESCE(u.retired_original_email,u.email) AS email,u.display_name AS contact_name,u.status AS user_status,u.must_change_password,u.login_retired_at,
       reviewer.display_name AS resale_document_reviewed_by_name,
       COALESCE(l.points_balance,0)::int AS points,COALESCE(l.tier,'MEMBER') AS loyalty_tier
       FROM organizations o LEFT JOIN LATERAL (SELECT u.* FROM organization_memberships m JOIN users u ON u.id=m.user_id AND u.system_role='BUYER' WHERE m.organization_id=o.id ORDER BY CASE WHEN m.membership_role='OWNER' THEN 0 ELSE 1 END,m.created_at LIMIT 1) u ON TRUE
@@ -76,16 +76,20 @@ export async function PATCH(request:Request,context:{params:Promise<{id:string}>
       const reviewComplete=["VERIFIED","REJECTED","EXPIRED"].includes(resaleDocumentStatus);
       auditData={...data,resaleId:normalizedResaleId,resaleDocumentStatus};
       await tx.query(`UPDATE organizations SET legal_name=$2,display_name=$2,business_phone=NULLIF($3,''),business_type=NULLIF($4,''),resale_id=NULLIF($5,''),resale_authorization=NULLIF($6,''),resale_document_status=$7,resale_document_notes=$8,resale_document_reviewed_at=CASE WHEN $9 THEN CURRENT_TIMESTAMP ELSE NULL END,resale_document_reviewed_by=CASE WHEN $9 THEN $10 ELSE NULL END,primary_territory=NULLIF($11,''),website_url=NULLIF($12,''),license_number=NULLIF($13,''),license_expires_at=$14::date,account_manager_name=NULLIF($15,''),account_manager_phone=NULLIF($16,''),internal_notes=$17,updated_at=CURRENT_TIMESTAMP WHERE id=$1`,[id,data.companyName,data.phone,data.businessType,normalizedResaleId,data.resaleAuthorization,resaleDocumentStatus,data.resaleDocumentNotes,reviewComplete,admin.id,data.territory,data.websiteUrl,data.licenseNumber,data.licenseExpiresAt||null,data.accountManagerName,data.accountManagerPhone,data.internalNotes]);
-      const owner=await tx.query<{id:string}>("SELECT u.id FROM organization_memberships m JOIN users u ON u.id=m.user_id AND u.system_role='BUYER' WHERE m.organization_id=$1 ORDER BY CASE WHEN m.membership_role='OWNER' THEN 0 ELSE 1 END LIMIT 1",[id]);
-      if(owner.rows[0])await tx.query("UPDATE users SET email=$2,display_name=$3,updated_at=CURRENT_TIMESTAMP WHERE id=$1",[owner.rows[0].id,data.email,data.contactName]);
+      const owner=await tx.query<{id:string;login_retired_at:string|null}>("SELECT u.id,u.login_retired_at FROM organization_memberships m JOIN users u ON u.id=m.user_id AND u.system_role='BUYER' WHERE m.organization_id=$1 ORDER BY CASE WHEN m.membership_role='OWNER' THEN 0 ELSE 1 END LIMIT 1",[id]);
+      if(owner.rows[0])await tx.query(owner.rows[0].login_retired_at
+        ? "UPDATE users SET retired_original_email=$2,display_name=$3,updated_at=CURRENT_TIMESTAMP WHERE id=$1"
+        : "UPDATE users SET email=$2,display_name=$3,updated_at=CURRENT_TIMESTAMP WHERE id=$1",
+      [owner.rows[0].id,data.email,data.contactName]);
     }else if(data.action==="location"){
       if(data.isPrimary)await tx.query("UPDATE customer_locations SET is_primary=FALSE WHERE organization_id=$1",[id]);
       await tx.query("INSERT INTO customer_locations (id,organization_id,name,location_type,line1,line2,city,region,postal_code,phone,is_primary) VALUES ($1,$2,$3,$4,$5,NULLIF($6,''),$7,$8,$9,NULLIF($10,''),$11)",[randomUUID(),id,data.name,data.locationType,data.line1,data.line2,data.city,data.region,data.postalCode,data.phone,data.isPrimary]);
     }else if(data.action==="contact_log"){
       await tx.query("INSERT INTO customer_contact_logs (id,organization_id,channel,subject,notes,contacted_at,created_by) VALUES ($1,$2,$3,$4,$5,COALESCE($6::timestamptz,CURRENT_TIMESTAMP),$7)",[randomUUID(),id,data.channel,data.subject,data.notes,data.contactedAt??null,admin.id]);
     }else{
-      const owner=await tx.query<{id:string}>("SELECT u.id FROM organization_memberships m JOIN users u ON u.id=m.user_id AND u.system_role='BUYER' WHERE m.organization_id=$1 ORDER BY CASE WHEN m.membership_role='OWNER' THEN 0 ELSE 1 END LIMIT 1",[id]);
+      const owner=await tx.query<{id:string;login_retired_at:string|null}>("SELECT u.id,u.login_retired_at FROM organization_memberships m JOIN users u ON u.id=m.user_id AND u.system_role='BUYER' WHERE m.organization_id=$1 ORDER BY CASE WHEN m.membership_role='OWNER' THEN 0 ELSE 1 END LIMIT 1",[id]);
       if(!owner.rows[0])throw new Error("This account does not have a buyer login.");
+      if(owner.rows[0].login_retired_at)throw new Error("This buyer login was retired so its email could be reused. Create a new buyer login with a different email instead.");
       const hash=await hashPassword(data.password);
       await tx.query("UPDATE users SET status='ACTIVE',must_change_password=TRUE,updated_at=CURRENT_TIMESTAMP WHERE id=$1",[owner.rows[0].id]);
       await tx.query("UPDATE user_credentials SET password_hash=$2,password_updated_at=CURRENT_TIMESTAMP,reset_token_hash=NULL,reset_token_expires_at=NULL,failed_attempts=0,locked_until=NULL WHERE user_id=$1",[owner.rows[0].id,hash]);

@@ -1,7 +1,7 @@
 "use client";
 
-import { Copy, KeyRound, Save, ShieldCheck, UserPlus, Users } from "lucide-react";
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { AlertTriangle, Copy, KeyRound, Save, ShieldCheck, UserPlus, Users } from "lucide-react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
 type StaffUser = {
   id: string; email: string; display_name: string; system_role: "SALES_REP" | "ADMIN" | "SUPER_ADMIN";
@@ -9,6 +9,7 @@ type StaffUser = {
   commission_rate_bps: number; custom_pricing_enabled: boolean; assigned_customer_ids: string[];
 };
 type Customer = { id: string; display_name: string };
+type BuyerEmailConflict = { payload: Record<string, unknown>; email: string; company: string | null };
 
 export function AdminTeam() {
   const [users, setUsers] = useState<StaffUser[]>([]);
@@ -17,6 +18,8 @@ export function AdminTeam() {
   const [link, setLink] = useState("");
   const [inviteRole, setInviteRole] = useState<StaffUser["system_role"]>("SALES_REP");
   const [setupMethod, setSetupMethod] = useState("ACTIVATION_LINK");
+  const [buyerEmailConflict, setBuyerEmailConflict] = useState<BuyerEmailConflict | null>(null);
+  const inviteForm = useRef<HTMLFormElement>(null);
   const load = useCallback(async () => {
     const response = await fetch("/api/admin/team", { cache: "no-store" });
     const result = await response.json() as { users?: StaffUser[]; customers?: Customer[] };
@@ -24,25 +27,44 @@ export function AdminTeam() {
     setUsers(result.users ?? []); setCustomers(result.customers ?? []); setMessage("");
   }, []);
   useEffect(() => { const timer = window.setTimeout(() => void load().catch(() => setMessage("Staff accounts could not be loaded.")), 0); return () => window.clearTimeout(timer); }, [load]);
-  const act = async (payload: Record<string, unknown>) => {
+  const act = async (payload: Record<string, unknown>, captureBuyerConflict = false) => {
     const response = await fetch("/api/admin/team", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-    const result = await response.json() as { message?: string; activationUrl?: string };
-    if (!response.ok) { setMessage(result.message || "The change could not be saved."); return false; }
+    const result = await response.json() as { message?: string; activationUrl?: string; code?: string; email?: string; company?: string | null };
+    if (!response.ok) {
+      if (captureBuyerConflict && result.code === "BUYER_EMAIL_REUSE_REQUIRED" && result.email) {
+        setBuyerEmailConflict({ payload, email: result.email, company: result.company ?? null });
+      }
+      setMessage(result.message || "The change could not be saved."); return false;
+    }
+    setBuyerEmailConflict(null);
     setLink(result.activationUrl ?? "");
     await load(); setMessage(result.message || "Saved."); return true;
   };
+  const resetInvite = () => {
+    inviteForm.current?.reset();
+    setInviteRole("SALES_REP");
+    setSetupMethod("ACTIVATION_LINK");
+    setBuyerEmailConflict(null);
+  };
   const invite = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault(); const formElement=event.currentTarget,form = new FormData(formElement);
+    setBuyerEmailConflict(null);
     const saved=await act({ action: "invite", displayName: form.get("displayName"), email: form.get("email"), role: form.get("role"),
       commissionRate: Number(form.get("commissionRate") || 0), customPricingEnabled: form.get("customPricingEnabled") === "on",
-      customerIds: form.getAll("customerIds").map(String), setupMethod: form.get("setupMethod"), temporaryPassword: form.get("temporaryPassword")??"" });
-    if(saved){formElement.reset();setInviteRole("SALES_REP");setSetupMethod("ACTIVATION_LINK")}
+      customerIds: form.getAll("customerIds").map(String), setupMethod: form.get("setupMethod"), temporaryPassword: form.get("temporaryPassword")??"" }, true);
+    if(saved) resetInvite();
+  };
+  const confirmBuyerReuse = async () => {
+    if (!buyerEmailConflict) return;
+    const saved = await act({ ...buyerEmailConflict.payload, reuseBuyerEmail: true });
+    if (saved) resetInvite();
   };
   return <>
     <div className="admin-section-head"><div><span className="eyebrow">Super-admin controls</span><h2>STAFF & SALES ACCESS.</h2><p>Create administrators and restricted sales representatives. Commission, pricing authority, and assigned accounts are controlled internally.</p></div></div>
     {message && <div className="gate-message">{message}</div>}
+    {buyerEmailConflict && <div className="gate-message reuse-email-confirmation"><AlertTriangle/><div><b>Retire the existing buyer login?</b><p>{buyerEmailConflict.email} currently belongs to {buyerEmailConflict.company || "a wholesale customer"}. Its customer records and order history will stay intact, but the buyer will no longer be able to sign in with this email.</p><div className="decision-actions"><button type="button" onClick={() => void confirmBuyerReuse()}>Retire buyer login and create staff access</button><button type="button" onClick={() => setBuyerEmailConflict(null)}>Cancel</button></div></div></div>}
     {link && <div className="gate-message activation-link"><b>One-time activation link</b><span>{link}</span><button className="link-button" onClick={() => void navigator.clipboard.writeText(link)}><Copy/>Copy</button></div>}
-    <form className="admin-card operations-form" onSubmit={invite}>
+    <form ref={inviteForm} className="admin-card operations-form" onSubmit={invite}>
       <label>Name<input name="displayName" required/></label>
       <label>Email<input name="email" type="email" required/></label>
       <label>Role<select name="role" value={inviteRole} onChange={(event) => setInviteRole(event.target.value as StaffUser["system_role"])}><option value="SALES_REP">Sales representative</option><option value="ADMIN">Administrator</option><option value="SUPER_ADMIN">Super administrator</option></select></label>

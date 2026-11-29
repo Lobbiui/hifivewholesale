@@ -7,6 +7,11 @@ import { getDatabase, type Database } from "@/lib/server/database";
 import { queueAndSendEmail } from "@/lib/server/email";
 import { hashPassword } from "@/lib/server/passwords";
 import { publicSiteOrigin } from "@/lib/server/public-origin";
+import {
+  BuyerEmailReuseRequiredError,
+  EmailAlreadyAssignedError,
+  prepareEmailForNewAccess,
+} from "@/lib/server/retire-buyer-login";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,6 +28,7 @@ const input = z.discriminatedUnion("action", [
     customerIds: z.array(z.string()).max(500).optional().default([]),
     setupMethod: z.enum(["ACTIVATION_LINK", "TEMPORARY_PASSWORD"]).default("ACTIVATION_LINK"),
     temporaryPassword: z.string().max(200).optional().default(""),
+    reuseBuyerEmail: z.boolean().optional().default(false),
   }),
   z.object({
     action: z.literal("sales_settings"),
@@ -97,6 +103,12 @@ export async function POST(request: Request) {
         const passwordHash = await hashPassword(
           temporaryPassword ? data.temporaryPassword : randomBytes(32).toString("base64url"),
         );
+        await prepareEmailForNewAccess(transaction, {
+          actorId: actor.id,
+          email: data.email,
+          destinationRole: data.role,
+          allowBuyerReuse: data.reuseBuyerEmail,
+        });
         await transaction.query(
           `INSERT INTO users (
              id,email,display_name,system_role,status,must_change_password,email_verified_at
@@ -173,6 +185,7 @@ export async function POST(request: Request) {
           customPricingEnabled: data.customPricingEnabled,
           customerIds: data.customerIds,
           setupMethod: data.setupMethod,
+          reusedBuyerEmail: data.reuseBuyerEmail,
         }
         : data;
       await transaction.query(
@@ -190,6 +203,16 @@ export async function POST(request: Request) {
           : "Saved.",
     });
   } catch (error) {
+    if (error instanceof BuyerEmailReuseRequiredError)
+      return NextResponse.json({
+        ok: false,
+        code: error.code,
+        email: error.email,
+        company: error.company,
+        message: error.message,
+      }, { status: 409 });
+    if (error instanceof EmailAlreadyAssignedError)
+      return NextResponse.json({ ok: false, code: error.code, message: error.message }, { status: 409 });
     const raw = String(error);
     const message =
       error instanceof Error && /own account|not found|Temporary password/i.test(error.message)

@@ -21,6 +21,7 @@
     "invoices:check": "tsx scripts/manual-invoice-smoke.ts",
     "staff:check": "tsx scripts/staff-login-smoke.ts",
     "vendor:check": "tsx scripts/vendor-portal-smoke.ts",
+    "account-reuse:check": "tsx scripts/account-access-reuse-smoke.ts",
     "delivery:check": "tsx scripts/delivery-quote-smoke.ts",
     "origin:check": "tsx scripts/public-origin-smoke.ts",
     "account:check": "node scripts/account-application-smoke.mjs && tsx scripts/customer-account-input-smoke.ts",

@@ -54,7 +54,7 @@ export async function GET() {
       `SELECT o.id,o.display_name,owner.email,owner.display_name AS contact_name
          FROM organizations o
          JOIN LATERAL (
-           SELECT u.email,u.display_name FROM organization_memberships m
+           SELECT COALESCE(u.retired_original_email,u.email) AS email,u.display_name FROM organization_memberships m
            JOIN users u ON u.id=m.user_id AND u.system_role='BUYER'
            WHERE m.organization_id=o.id
            ORDER BY CASE WHEN m.membership_role='OWNER' THEN 0 ELSE 1 END,m.created_at LIMIT 1
@@ -124,7 +124,7 @@ export async function POST(request: Request) {
   const customer = await database.query<{ id: string; email: string; buyer_user_id: string }>(
     `SELECT o.id,owner.email,owner.id AS buyer_user_id FROM organizations o
        JOIN LATERAL (
-         SELECT u.id,u.email FROM organization_memberships m JOIN users u ON u.id=m.user_id
+         SELECT u.id,COALESCE(u.retired_original_email,u.email) AS email FROM organization_memberships m JOIN users u ON u.id=m.user_id
          WHERE m.organization_id=o.id AND u.system_role='BUYER'
          ORDER BY CASE WHEN m.membership_role='OWNER' THEN 0 ELSE 1 END,m.created_at LIMIT 1
        ) owner ON TRUE
