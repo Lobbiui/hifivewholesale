@@ -2803,6 +2803,27 @@ body {
 .invoice-retention-notice span {
   color: #514758;
 }
+.reuse-email-confirmation {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+  background: #fff5db;
+  border-left-color: #b66a00;
+  color: #392a17;
+}
+.reuse-email-confirmation > svg {
+  width: 22px;
+  height: 22px;
+  color: #9b5700;
+}
+.reuse-email-confirmation p {
+  margin: 4px 0 10px;
+  max-width: 900px;
+}
+.reuse-email-confirmation .decision-actions {
+  flex-wrap: wrap;
+}
 .invoice-download,
 .invoice-download-link {
   display: inline-flex;

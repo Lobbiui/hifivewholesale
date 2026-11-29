@@ -1,7 +1,7 @@
 "use client";
 
-import { Copy, KeyRound, PackageCheck, Save, Store, UserPlus } from "lucide-react";
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { AlertTriangle, Copy, KeyRound, PackageCheck, Save, Store, UserPlus } from "lucide-react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 type Vendor = {
   user_id: string;
@@ -25,6 +25,7 @@ type Product = {
   category: string;
   status: string;
 };
+type BuyerEmailConflict = { payload: Record<string, unknown>; email: string; company: string | null };
 
 export function AdminVendors() {
   const [vendors, setVendors] = useState<Vendor[]>([]);
@@ -32,6 +33,8 @@ export function AdminVendors() {
   const [message, setMessage] = useState("Loading vendor accounts...");
   const [activationUrl, setActivationUrl] = useState("");
   const [setupMethod, setSetupMethod] = useState("ACTIVATION_LINK");
+  const [buyerEmailConflict, setBuyerEmailConflict] = useState<BuyerEmailConflict | null>(null);
+  const createForm = useRef<HTMLFormElement>(null);
 
   const load = useCallback(async () => {
     const response = await fetch("/api/admin/vendors", { cache: "no-store" });
@@ -49,17 +52,20 @@ export function AdminVendors() {
     return () => window.clearTimeout(timer);
   }, [load]);
 
-  const act = async (payload: Record<string, unknown>) => {
+  const act = async (payload: Record<string, unknown>, captureBuyerConflict = false) => {
     const response = await fetch("/api/admin/vendors", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    const result = await response.json() as { message?: string; activationUrl?: string };
+    const result = await response.json() as { message?: string; activationUrl?: string; code?: string; email?: string; company?: string | null };
     if (!response.ok) {
+      if (captureBuyerConflict && result.code === "BUYER_EMAIL_REUSE_REQUIRED" && result.email)
+        setBuyerEmailConflict({ payload, email: result.email, company: result.company ?? null });
       setMessage(result.message || "The vendor change could not be saved.");
       return false;
     }
+    setBuyerEmailConflict(null);
     setActivationUrl(result.activationUrl ?? "");
     await load();
     setMessage(result.message || "Saved.");
@@ -70,6 +76,7 @@ export function AdminVendors() {
     event.preventDefault();
     const formElement = event.currentTarget;
     const form = new FormData(formElement);
+    setBuyerEmailConflict(null);
     const saved = await act({
       action: "create",
       company: form.get("company"),
@@ -80,9 +87,17 @@ export function AdminVendors() {
       productIds: form.getAll("productIds").map(String),
       setupMethod: form.get("setupMethod"),
       temporaryPassword: form.get("temporaryPassword") ?? "",
-    });
+    }, true);
     if (saved) {
-      formElement.reset();
+      createForm.current?.reset();
+      setSetupMethod("ACTIVATION_LINK");
+    }
+  };
+  const confirmBuyerReuse = async () => {
+    if (!buyerEmailConflict) return;
+    const saved = await act({ ...buyerEmailConflict.payload, reuseBuyerEmail: true });
+    if (saved) {
+      createForm.current?.reset();
       setSetupMethod("ACTIVATION_LINK");
     }
   };
@@ -96,9 +111,10 @@ export function AdminVendors() {
       </div>
     </div>
     {message && <div className="gate-message">{message}</div>}
+    {buyerEmailConflict && <div className="gate-message reuse-email-confirmation"><AlertTriangle/><div><b>Retire the existing buyer login?</b><p>{buyerEmailConflict.email} currently belongs to {buyerEmailConflict.company || "a wholesale customer"}. Its customer records and order history will stay intact, but the buyer will no longer be able to sign in with this email.</p><div className="decision-actions"><button type="button" onClick={() => void confirmBuyerReuse()}>Retire buyer login and create vendor access</button><button type="button" onClick={() => setBuyerEmailConflict(null)}>Cancel</button></div></div></div>}
     {activationUrl && <div className="gate-message activation-link"><b>One-time vendor activation link</b><span>{activationUrl}</span><button className="link-button" onClick={() => void navigator.clipboard.writeText(activationUrl)}><Copy/>Copy</button></div>}
 
-    <form className="admin-card operations-form vendor-create-form" onSubmit={create}>
+    <form ref={createForm} className="admin-card operations-form vendor-create-form" onSubmit={create}>
       <label>Vendor company<input name="company" required /></label>
       <label>Primary contact<input name="contactName" required /></label>
       <label>Email<input name="email" type="email" required /></label>
