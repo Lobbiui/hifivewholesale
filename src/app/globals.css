@@ -2846,6 +2846,69 @@ body {
   display: flex;
   gap: 0.5rem;
 }
+.compact-checkbox {
+  align-items: center;
+  display: flex;
+  grid-template-columns: auto 1fr;
+  justify-content: flex-start;
+}
+.compact-checkbox input[type="checkbox"],
+.sales-customer-checklist input[type="checkbox"] {
+  flex: 0 0 17px;
+  width: 17px;
+  height: 17px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+}
+.sales-customer-picker {
+  border: 1px solid #d8cfdf;
+  border-radius: 8px;
+  background: #fff;
+  overflow: hidden;
+}
+.sales-customer-picker summary {
+  align-items: center;
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.9rem 1rem;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.sales-customer-picker summary:hover {
+  background: #f7f3fa;
+}
+.sales-customer-picker summary small {
+  color: var(--muted);
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.sales-customer-picker[open] summary {
+  border-bottom: 1px solid #d8cfdf;
+  background: #f7f3fa;
+}
+.sales-customer-picker-panel {
+  padding: 0.9rem 1rem;
+}
+.sales-customer-picker-panel > small {
+  display: block;
+  margin-top: 0.75rem;
+  color: var(--muted);
+  font-size: 8px;
+}
+@media (max-width: 620px) {
+  .sales-customer-picker summary {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+}
 .manual-invoice-form {
   margin: 1.25rem 0;
   padding: clamp(1rem, 2vw, 1.6rem);
