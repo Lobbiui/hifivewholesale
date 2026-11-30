@@ -1,7 +1,7 @@
 "use client";
 
-import { Download, FilePlus2, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { Download, FilePlus2, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 type Row = Record<string, unknown>;
 type Line = {
@@ -36,6 +36,13 @@ export function AdminSalesWorkspace() {
   const [message, setMessage] = useState("Loading sales workspace…");
   const [customerId, setCustomerId] = useState("");
   const [salesRepId, setSalesRepId] = useState("");
+  const [editingId, setEditingId] = useState("");
+  const [editingOrderNumber, setEditingOrderNumber] = useState("");
+  const [fulfillmentMethod, setFulfillmentMethod] = useState("DELIVERY");
+  const [purchaseOrder, setPurchaseOrder] = useState("");
+  const [shipping, setShipping] = useState("0");
+  const [notes, setNotes] = useState("");
+  const invoiceForm = useRef<HTMLFormElement>(null);
   const [lines, setLines] = useState<Line[]>([
     { key: crypto.randomUUID(), variantId: "", quantity: 1, customPrice: "" },
   ]);
@@ -86,12 +93,14 @@ export function AdminSalesWorkspace() {
       setMessage("Choose a customer and product for every line.");
       return;
     }
-    setMessage("Issuing invoice…");
+    if (editingId && !window.confirm(`Save changes to ${editingOrderNumber} and email the revised invoice to the customer?`)) return;
+    setMessage(editingId ? "Updating invoice…" : "Issuing invoice…");
     const response = await fetch("/api/admin/manual-invoices", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        action: "create",
+        action: editingId ? "update" : "create",
+        ...(editingId ? { id: editingId } : {}),
         customerId,
         salesRepId: salesRepId || null,
         fulfillmentMethod: form.get("fulfillmentMethod"),
@@ -117,12 +126,42 @@ export function AdminSalesWorkspace() {
       return;
     }
     setMessage(
-      `${result.invoice?.orderNumber || "Invoice"} issued and emailed to the customer.`,
+      editingId
+        ? `${result.invoice?.orderNumber || editingOrderNumber} updated and emailed to the customer.`
+        : `${result.invoice?.orderNumber || "Invoice"} issued and emailed to the customer.`,
     );
-    setLines([
-      { key: crypto.randomUUID(), variantId: "", quantity: 1, customPrice: "" },
-    ]);
+    resetBuilder();
     await load();
+  };
+  const resetBuilder = () => {
+    setEditingId("");
+    setEditingOrderNumber("");
+    setCustomerId(text(data.customers[0]?.id));
+    setSalesRepId("");
+    setFulfillmentMethod("DELIVERY");
+    setPurchaseOrder("");
+    setShipping("0");
+    setNotes("");
+    setLines([{ key: crypto.randomUUID(), variantId: "", quantity: 1, customPrice: "" }]);
+  };
+  const editInvoice = (row: Row) => {
+    const invoiceItems = Array.isArray(row.items) ? row.items as Row[] : [];
+    setEditingId(text(row.id));
+    setEditingOrderNumber(text(row.order_number));
+    setCustomerId(text(row.organization_id));
+    setSalesRepId(text(row.sales_rep_user_id));
+    setFulfillmentMethod(text(row.fulfillment_method) || "DELIVERY");
+    setPurchaseOrder(text(row.purchase_order_number));
+    setShipping((number(row.shipping_cents) / 100).toFixed(2));
+    setNotes(text(row.invoice_notes));
+    setLines(invoiceItems.length ? invoiceItems.map((item) => ({
+      key: crypto.randomUUID(),
+      variantId: text(item.variantId),
+      quantity: Math.max(1, number(item.quantity)),
+      customPrice: item.customCasePriceCents == null ? "" : (number(item.customCasePriceCents) / 100).toFixed(2),
+    })) : [{ key: crypto.randomUUID(), variantId: "", quantity: 1, customPrice: "" }]);
+    setMessage(`Editing ${text(row.order_number)}. Saving will recalculate totals and notify the customer.`);
+    window.setTimeout(() => invoiceForm.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 0);
   };
   const voidInvoice = async (id: string) => {
     if (!window.confirm("Void this unpaid invoice?")) return;
@@ -185,12 +224,13 @@ export function AdminSalesWorkspace() {
           <span>Paid less refunded amounts</span>
         </article>
       </div>
-      <form className="admin-card manual-invoice-form" onSubmit={submit}>
+      <form ref={invoiceForm} className="admin-card manual-invoice-form" onSubmit={submit}>
         <div className="admin-section-head">
           <div>
-            <span className="eyebrow">Manual invoice builder</span>
-            <h3>ISSUE A CUSTOMER INVOICE.</h3>
+            <span className="eyebrow">{editingId ? "Edit unpaid invoice" : "Manual invoice builder"}</span>
+            <h3>{editingId ? `EDIT ${editingOrderNumber}.` : "ISSUE A CUSTOMER INVOICE."}</h3>
           </div>
+          {editingId ? <button type="button" className="admin-button" onClick={resetBuilder}><X/>Cancel edit</button> : null}
         </div>
         <div className="operations-form">
           <label>
@@ -235,7 +275,7 @@ export function AdminSalesWorkspace() {
           )}
           <label>
             Fulfillment
-            <select name="fulfillmentMethod">
+            <select name="fulfillmentMethod" value={fulfillmentMethod} onChange={(event) => setFulfillmentMethod(event.target.value)}>
               <option value="DELIVERY">Delivery</option>
               <option value="PICKUP">Pickup</option>
               <option value="SHIP">Ship</option>
@@ -243,7 +283,7 @@ export function AdminSalesWorkspace() {
           </label>
           <label>
             Customer PO number
-            <input name="purchaseOrder" maxLength={120} />
+            <input name="purchaseOrder" maxLength={120} value={purchaseOrder} onChange={(event) => setPurchaseOrder(event.target.value)} />
           </label>
           <label>
             Shipping charge ($)
@@ -252,12 +292,13 @@ export function AdminSalesWorkspace() {
               type="number"
               min="0"
               step="0.01"
-              defaultValue="0"
+              value={shipping}
+              onChange={(event) => setShipping(event.target.value)}
             />
           </label>
           <label className="full-field">
             Invoice notes
-            <textarea name="notes" rows={3} maxLength={4000} />
+            <textarea name="notes" rows={3} maxLength={4000} value={notes} onChange={(event) => setNotes(event.target.value)} />
           </label>
         </div>
         <div className="manual-invoice-lines">
@@ -377,13 +418,13 @@ export function AdminSalesWorkspace() {
           <span>Merchandise estimate</span>
           <strong>{money(merchandise)}</strong>
           <small>
-            TN HDCP tax and shipping are calculated and locked when the invoice
-            is issued.
+            TN HDCP tax and shipping are recalculated whenever the invoice is
+            issued or an unpaid invoice is updated.
           </small>
         </div>
         <button className="admin-button primary">
           <FilePlus2 />
-          Issue invoice & email customer
+          {editingId ? "Save changes & email customer" : "Issue invoice & email customer"}
         </button>
       </form>
       <div className="admin-table-wrap">
@@ -397,6 +438,7 @@ export function AdminSalesWorkspace() {
               <th>Payment</th>
               <th>Commission</th>
               <th>30-day document</th>
+              <th>Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -450,6 +492,9 @@ export function AdminSalesWorkspace() {
                     ) : (
                       <span className="admin-pill">Expired / void</span>
                     )}
+                  </td>
+                  <td>
+                    {Boolean(row.can_edit) ? <button type="button" className="admin-button" onClick={() => editInvoice(row)}><Pencil/>Edit</button> : <small>Locked after payment, void, or expiration</small>}
                   </td>
                 </tr>
               );
