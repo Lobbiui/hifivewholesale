@@ -59,6 +59,15 @@ export function AdminSalesWorkspace() {
   }, [load]);
   const canCustomPrice =
     data.role !== "SALES_REP" || Boolean(data.profile.custom_pricing_enabled);
+  const sortedProducts = useMemo(() => {
+    const collator = new Intl.Collator("en", { sensitivity: "base", numeric: true });
+    return [...data.products].sort((left, right) =>
+      collator.compare(
+        `${text(left.product_name)} ${text(left.variant_name)}`,
+        `${text(right.product_name)} ${text(right.variant_name)}`,
+      ),
+    );
+  }, [data.products]);
   const selected = useMemo(
     () => new Map(data.products.map((row) => [text(row.variant_id), row])),
     [data.products],
@@ -229,6 +238,7 @@ export function AdminSalesWorkspace() {
             <select name="fulfillmentMethod">
               <option value="DELIVERY">Delivery</option>
               <option value="PICKUP">Pickup</option>
+              <option value="SHIP">Ship</option>
             </select>
           </label>
           <label>
@@ -290,7 +300,7 @@ export function AdminSalesWorkspace() {
                   required
                 >
                   <option value="">Choose product</option>
-                  {data.products.map((row) => (
+                  {sortedProducts.map((row) => (
                     <option
                       key={text(row.variant_id)}
                       value={text(row.variant_id)}

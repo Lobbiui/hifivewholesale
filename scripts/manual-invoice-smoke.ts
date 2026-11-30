@@ -26,20 +26,20 @@ async function main() {
         estimated_total_cents,pricing_pending,idempotency_key,payment_status,order_source,
         created_by_user_id,sales_rep_user_id,invoice_status,invoice_issued_at,invoice_expires_at,
         commission_rate_bps
-      ) VALUES ('invoice','HF-INV-TEST','customer','buyer','READY_FOR_CHECKOUT','PICKUP',
+      ) VALUES ('invoice','HF-INV-TEST','customer','buyer','READY_FOR_CHECKOUT','SHIP',
         'buyer@example.com',10000,FALSE,'invoice-key','UNPAID','MANUAL_INVOICE','rep','rep',
         'ISSUED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP+INTERVAL '30 days',750);
       UPDATE order_requests SET payment_status='PAID',amount_paid_cents=estimated_total_cents,
         invoice_status='PAID',commission_earned_cents=ROUND(estimated_total_cents*commission_rate_bps/10000.0)::int
       WHERE id='invoice';
     `);
-    const paid = await database.query<{ commission_earned_cents: number; remaining_days: number }>(
-      `SELECT commission_earned_cents,
+    const paid = await database.query<{ commission_earned_cents: number; remaining_days: number; fulfillment_method: string }>(
+      `SELECT commission_earned_cents,fulfillment_method,
         FLOOR(EXTRACT(EPOCH FROM (invoice_expires_at-invoice_issued_at))/86400)::int AS remaining_days
        FROM order_requests WHERE id='invoice'`,
     );
-    if (paid.rows[0]?.commission_earned_cents !== 750 || paid.rows[0]?.remaining_days !== 30)
-      throw new Error("Manual invoice commission or retention calculation failed.");
+    if (paid.rows[0]?.commission_earned_cents !== 750 || paid.rows[0]?.remaining_days !== 30 || paid.rows[0]?.fulfillment_method !== "SHIP")
+      throw new Error("Manual invoice shipping, commission, or retention calculation failed.");
     await database.exec(`UPDATE order_requests SET amount_refunded_cents=2500,
       commission_earned_cents=ROUND((amount_paid_cents-2500)*commission_rate_bps/10000.0)::int
       WHERE id='invoice'`);

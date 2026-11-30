@@ -14,7 +14,7 @@ const createSchema = z.object({
   action: z.literal("create"),
   customerId: z.string().min(1),
   salesRepId: z.string().optional().nullable(),
-  fulfillmentMethod: z.enum(["PICKUP", "DELIVERY"]),
+  fulfillmentMethod: z.enum(["PICKUP", "DELIVERY", "SHIP"]),
   purchaseOrder: z.string().trim().max(120).default(""),
   notes: z.string().trim().max(4000).default(""),
   shippingCents: z.number().int().min(0).max(10_000_000).default(0),
@@ -67,7 +67,7 @@ export async function GET() {
         ORDER BY o.display_name`,
       [repFilter, staff.id],
     ),
-    database.query<CatalogRow>(catalogQuery),
+    database.query<CatalogRow>(`${catalogQuery} ORDER BY LOWER(p.name),LOWER(v.variant_name),v.id`),
     repFilter
       ? Promise.resolve({ rows: [] })
       : database.query(
@@ -153,7 +153,7 @@ export async function POST(request: Request) {
   }
 
   const ids = [...new Set(data.items.map((item) => item.variantId))];
-  const catalog = await database.query<CatalogRow>(`${catalogQuery} AND v.id = ANY($1::text[])`, [ids]);
+  const catalog = await database.query<CatalogRow>(`${catalogQuery} AND v.id = ANY($1::text[]) ORDER BY LOWER(p.name),LOWER(v.variant_name),v.id`, [ids]);
   const byId = new Map(catalog.rows.map((row) => [row.variant_id, row]));
   if (byId.size !== ids.length)
     return NextResponse.json({ ok: false, message: "A selected product is no longer available." }, { status: 422 });
