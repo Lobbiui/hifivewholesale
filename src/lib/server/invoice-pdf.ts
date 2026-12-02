@@ -10,6 +10,7 @@ export type InvoicePdfData = {
   orderNumber: string;
   submittedAt: Date;
   expiresAt: Date;
+  dueAt: Date;
   companyName: string;
   contactName: string;
   contactEmail: string;
@@ -24,6 +25,9 @@ export type InvoicePdfData = {
   shippingCents: number;
   amountPaidCents: number;
   amountRefundedCents: number;
+  cardFeePaidCents: number;
+  cardFeeRateBps: number;
+  paymentTerms: string;
   address: string[];
   items: InvoiceItem[];
 };
@@ -169,8 +173,10 @@ export function generateInvoicePdf(invoice: InvoicePdfData) {
   const details = [
     ["Invoice date", date(invoice.submittedAt)],
     ["Internal copy expires", date(invoice.expiresAt)],
+    ["Payment due", date(invoice.dueAt)],
     ["PO number", invoice.purchaseOrderNumber || "-"],
     ["Fulfillment", invoice.fulfillmentMethod.replaceAll("_", " ")],
+    ["Terms", invoice.paymentTerms === "NET_15" ? "Net 15 | 50% down | 25% minimum" : "Due in full"],
     ["Payment", invoice.paymentStatus.replaceAll("_", " ")],
   ];
   details.forEach(([label, value], index) => {
@@ -179,7 +185,7 @@ export function generateInvoicePdf(invoice: InvoicePdfData) {
     commands.push(textCommand(value, 478, y, 9, true));
   });
 
-  let y = tableHeader(commands, 535);
+  let y = tableHeader(commands, 510);
   for (const item of invoice.items) {
     const nameLines = wrap(
       `${item.name}${item.hdcpTaxCents > 0 ? ` | TN HDCP tax ${money(item.hdcpTaxCents)}` : ""}`,
@@ -237,6 +243,8 @@ export function generateInvoicePdf(invoice: InvoicePdfData) {
     ["Order total", money(invoice.estimatedTotalCents)],
     ["Amount paid", money(invoice.amountPaidCents)],
     ["Amount refunded", money(invoice.amountRefundedCents)],
+    ...(invoice.cardFeePaidCents ? [["Card fees paid", money(invoice.cardFeePaidCents)]] : []),
+    ["Remaining balance", money(Math.max(0,(invoice.estimatedTotalCents ?? 0)-invoice.amountPaidCents))],
   ];
   totals.forEach(([label, value], index) => {
     const totalY = y - 18 - index * 22;
@@ -254,6 +262,12 @@ export function generateInvoicePdf(invoice: InvoicePdfData) {
         "0.35 0.31 0.39",
       ),
     );
+  }
+  if (invoice.cardFeeRateBps > 0) {
+    commands.push(textCommand(
+      `Eligible credit-card payments may include a fee of up to ${(invoice.cardFeeRateBps / 100).toFixed(2)}%.`,
+      42,y - 26 - totals.length * 22,8,false,"0.35 0.31 0.39",
+    ));
   }
 
   pages.forEach((page, index) => {

@@ -33,13 +33,15 @@ export async function GET() {
       COALESCE(r.invoice_expires_at,r.submitted_at + INTERVAL '30 days') AS invoice_expires_at,
       CURRENT_TIMESTAMP < COALESCE(r.invoice_expires_at,r.submitted_at + INTERVAL '30 days')
         AND COALESCE(r.invoice_status,'ISSUED')<>'VOID' AS invoice_available,
-      r.payment_status, r.amount_paid_cents, r.amount_refunded_cents,
+      r.payment_terms,r.payment_due_at,r.deposit_percent_bps,r.minimum_installment_percent_bps,
+      r.payment_status,r.amount_paid_cents,r.card_fee_rate_bps,r.card_fee_paid_cents,r.amount_refunded_cents,
       r.payment_provider, r.payment_provider_reference, r.paid_at,
       o.display_name AS customer, COALESCE(SUM(i.quantity_cases),0)::int AS cases,
       (SELECT p.account_type FROM payment_transactions p WHERE p.order_request_id=r.id AND p.operation='CHARGE' AND p.status='APPROVED' ORDER BY p.created_at DESC LIMIT 1) AS payment_account_type,
       (SELECT p.masked_account_number FROM payment_transactions p WHERE p.order_request_id=r.id AND p.operation='CHARGE' AND p.status='APPROVED' ORDER BY p.created_at DESC LIMIT 1) AS payment_masked_account,
       (SELECT COALESCE(jsonb_agg(jsonb_build_object(
         'id',p.id,'operation',p.operation,'status',p.status,'amountCents',p.amount_cents,
+        'principalCents',p.principal_amount_cents,'cardFeeCents',p.card_fee_cents,
         'transactionId',p.provider_transaction_id,'message',p.response_message,'createdAt',p.created_at
       ) ORDER BY p.created_at DESC),'[]'::jsonb) FROM payment_transactions p WHERE p.order_request_id=r.id) AS payment_transactions,
       (SELECT note FROM order_request_notes n WHERE n.order_request_id=r.id ORDER BY n.created_at DESC LIMIT 1) AS latest_note,

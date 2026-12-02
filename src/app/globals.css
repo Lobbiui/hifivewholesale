@@ -2978,6 +2978,17 @@ body {
 .buyer-invoice-actions small {
   flex-basis: 100%;
 }
+.buyer-installment-summary {
+  display: grid;
+  gap: 0.35rem;
+  padding: 0.8rem;
+  border: 1px solid rgba(112, 60, 173, 0.2);
+  border-radius: 0.7rem;
+  background: rgba(240, 233, 250, 0.62);
+}
+.buyer-installment-summary strong {
+  color: #201329;
+}
 @media (max-width: 800px) {
   .manual-invoice-line,
   .manual-invoice-total {

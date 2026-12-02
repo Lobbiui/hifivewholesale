@@ -8,6 +8,7 @@ type InvoiceOrder = {
   estimated_total_cents: number | null; subtotal_cents: number; hdcp_tax_cents: number;
   sales_tax_cents: number; shipping_cents: number; payment_status: string;
   amount_paid_cents: number; amount_refunded_cents: number; payment_provider_reference: string | null;
+  payment_due_at: Date | string | null; payment_terms: string; card_fee_rate_bps: number; card_fee_paid_cents: number;
   company_name: string; contact_name: string | null; line1: string | null; line2: string | null;
   city: string | null; region: string | null; postal_code: string | null;
 };
@@ -19,7 +20,8 @@ export async function createOrderInvoice(database: Database, orderId: string) {
               r.invoice_expires_at,r.contact_email,r.purchase_order_number,
               r.fulfillment_method,r.estimated_total_cents,r.subtotal_cents,r.hdcp_tax_cents,
               r.sales_tax_cents,r.shipping_cents,r.payment_status,r.amount_paid_cents,
-              r.amount_refunded_cents,r.payment_provider_reference,o.display_name AS company_name,
+              r.amount_refunded_cents,r.payment_provider_reference,r.payment_due_at,r.payment_terms,
+              r.card_fee_rate_bps,r.card_fee_paid_cents,o.display_name AS company_name,
               owner.display_name AS contact_name,location.line1,location.line2,location.city,
               location.region,location.postal_code
          FROM order_requests r JOIN organizations o ON o.id=r.organization_id
@@ -48,7 +50,10 @@ export async function createOrderInvoice(database: Database, orderId: string) {
     .filter((line): line is string => Boolean(line?.trim()));
   const displayNumber = order.invoice_number ?? order.order_number;
   const pdf = generateInvoicePdf({
-    orderNumber: displayNumber, submittedAt, expiresAt, companyName: order.company_name,
+    orderNumber: displayNumber, submittedAt, expiresAt,
+    dueAt: order.payment_due_at ? new Date(order.payment_due_at) : submittedAt,
+    paymentTerms: order.payment_terms, cardFeeRateBps: order.card_fee_rate_bps,
+    cardFeePaidCents: order.card_fee_paid_cents, companyName: order.company_name,
     contactName: order.contact_name ?? "", contactEmail: order.contact_email,
     purchaseOrderNumber: order.purchase_order_number, fulfillmentMethod: order.fulfillment_method,
     paymentStatus: order.payment_status, paymentReference: order.payment_provider_reference,

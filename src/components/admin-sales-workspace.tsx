@@ -26,6 +26,7 @@ export function AdminSalesWorkspace() {
     products: Row[];
     reps: Row[];
     invoices: Row[];
+    cardFeeChargingEnabled: boolean;
   }>({
     role: "",
     profile: {},
@@ -33,6 +34,7 @@ export function AdminSalesWorkspace() {
     products: [],
     reps: [],
     invoices: [],
+    cardFeeChargingEnabled: false,
   });
   const [message, setMessage] = useState("Loading sales workspace…");
   const [customerId, setCustomerId] = useState("");
@@ -43,6 +45,8 @@ export function AdminSalesWorkspace() {
   const [purchaseOrder, setPurchaseOrder] = useState("");
   const [shipping, setShipping] = useState("0");
   const [notes, setNotes] = useState("");
+  const [paymentTerms, setPaymentTerms] = useState("DUE_IN_FULL");
+  const [cardFeeRate, setCardFeeRate] = useState("");
   const invoiceForm = useRef<HTMLFormElement>(null);
   const [lines, setLines] = useState<Line[]>([
     { key: crypto.randomUUID(), variantId: "", quantity: 1, customPrice: "" },
@@ -55,6 +59,7 @@ export function AdminSalesWorkspace() {
     if (!response.ok)
       throw new Error(result.message || "Sales workspace could not be loaded.");
     setData(result);
+    setCardFeeRate((current) => current || (result.cardFeeChargingEnabled ? "3" : "0"));
     setCustomerId((current) => current || text(result.customers?.[0]?.id));
     setMessage("");
   }, []);
@@ -108,6 +113,8 @@ export function AdminSalesWorkspace() {
         purchaseOrder: form.get("purchaseOrder"),
         notes: form.get("notes"),
         shippingCents: Math.round(Number(form.get("shipping") || 0) * 100),
+        paymentTerms,
+        cardFeeRatePercent: Number(cardFeeRate || 0),
         items: lines.map((line) => ({
           variantId: line.variantId,
           quantity: line.quantity,
@@ -143,6 +150,8 @@ export function AdminSalesWorkspace() {
     setPurchaseOrder("");
     setShipping("0");
     setNotes("");
+    setPaymentTerms("DUE_IN_FULL");
+    setCardFeeRate(data.cardFeeChargingEnabled ? "3" : "0");
     setLines([{ key: crypto.randomUUID(), variantId: "", quantity: 1, customPrice: "" }]);
   };
   const editInvoice = (row: Row) => {
@@ -156,6 +165,8 @@ export function AdminSalesWorkspace() {
     setPurchaseOrder(text(row.purchase_order_number));
     setShipping((number(row.shipping_cents) / 100).toFixed(2));
     setNotes(text(row.invoice_notes));
+    setPaymentTerms(text(row.payment_terms) || "DUE_IN_FULL");
+    setCardFeeRate((number(row.card_fee_rate_bps) / 100).toFixed(2));
     setLines(invoiceItems.length ? invoiceItems.map((item) => ({
       key: crypto.randomUUID(),
       variantId: text(item.variantId),
@@ -223,7 +234,7 @@ export function AdminSalesWorkspace() {
           <FilePlus2 />
           <small>Earned commission</small>
           <strong>{money(commissionTotal)}</strong>
-          <span>Paid less refunded amounts</span>
+          <span>Merchandise only, earned after full payment</span>
         </article>
       </div>
       <form ref={invoiceForm} className="admin-card manual-invoice-form" onSubmit={submit}>
@@ -297,6 +308,22 @@ export function AdminSalesWorkspace() {
               value={shipping}
               onChange={(event) => setShipping(event.target.value)}
             />
+          </label>
+          <label>
+            Payment terms
+            <select value={paymentTerms} onChange={(event) => setPaymentTerms(event.target.value)}>
+              <option value="DUE_IN_FULL">Due in full</option>
+              <option value="NET_15">Net 15 · 50% down · 25% minimum installments</option>
+            </select>
+          </label>
+          <label>
+            Credit-card fee (%)
+            <input type="number" min="0" max="3" step="0.01" value={cardFeeRate}
+              disabled={!data.cardFeeChargingEnabled}
+              onChange={(event) => setCardFeeRate(event.target.value)}/>
+            <small>{data.cardFeeChargingEnabled
+              ? "Applied only to approved card charges; excluded from commission."
+              : "Locked at 0% until merchant-processor surcharge approval is configured."}</small>
           </label>
           <label className="full-field">
             Invoice notes
@@ -421,7 +448,8 @@ export function AdminSalesWorkspace() {
           <strong>{money(merchandise)}</strong>
           <small>
             TN HDCP tax and shipping are recalculated whenever the invoice is
-            issued or an unpaid invoice is updated.
+            issued or an unpaid invoice is updated. Commission is calculated only
+            from this merchandise subtotal after the invoice is fully paid.
           </small>
         </div>
         <button className="admin-button primary">
@@ -437,7 +465,7 @@ export function AdminSalesWorkspace() {
               <th>Customer</th>
               <th>Sales rep</th>
               <th>Total</th>
-              <th>Payment</th>
+              <th>Payment / balance</th>
               <th>Commission</th>
               <th>30-day document</th>
               <th>Actions</th>
@@ -463,7 +491,7 @@ export function AdminSalesWorkspace() {
                     </small>
                   </td>
                   <td>{money(row.estimated_total_cents)}</td>
-                  <td>{text(row.payment_status)}</td>
+                  <td>{text(row.payment_status)}<small>{money(row.amount_paid_cents)} paid · {money(Math.max(0,number(row.estimated_total_cents)-number(row.amount_paid_cents)))} remaining</small><small>{text(row.payment_terms)==="NET_15"?`Net 15 · due ${new Date(text(row.payment_due_at)).toLocaleDateString()}`:"Due in full"}</small></td>
                   <td>{money(row.commission_earned_cents)}</td>
                   <td>
                     {active ? (

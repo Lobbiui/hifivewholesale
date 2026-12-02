@@ -6,13 +6,13 @@ import { sellingUnitLabel } from "@/lib/selling-unit";
 
 type Row = Record<string, unknown>;
 type ReportData = {
-  summary: { grossPaidCents: number; refundedCents: number; netSalesCents: number; paidInvoices: number };
+  summary: { grossPaidCents: number; refundedCents: number; netSalesCents: number; paidInvoices: number; cardFeeCents: number };
   sales: Row[];
   customers: { id: string; name: string }[];
   categories: string[];
   timezone: string;
 };
-const empty: ReportData = { summary: { grossPaidCents: 0, refundedCents: 0, netSalesCents: 0, paidInvoices: 0 }, sales: [], customers: [], categories: [], timezone: "America/Chicago" };
+const empty: ReportData = { summary: { grossPaidCents: 0, refundedCents: 0, netSalesCents: 0, paidInvoices: 0, cardFeeCents: 0 }, sales: [], customers: [], categories: [], timezone: "America/Chicago" };
 const periods = [
   ["TODAY", "Today"], ["YESTERDAY", "Yesterday"], ["THIS_WEEK", "This week"],
   ["LAST_7_DAYS", "Last 7 days"], ["LAST_30_DAYS", "Last 30 days"],
@@ -53,7 +53,7 @@ export function AdminSalesReports() {
     <div className="admin-section-head"><div><span className="eyebrow">Paid sales reporting</span><h2>{period === "TODAY" ? "TODAY'S SALES." : `${periodLabel.toUpperCase()} SALES.`}</h2><p>Filter paid invoices by period, customer, product or option, and category. All dates use Central Time.</p></div><button className="admin-button" onClick={() => void load()}><RefreshCw/>Refresh</button></div>
     {message && <div className="gate-message">{message}</div>}
     <div className="report-grid sales-report-summary">
-      <article><WalletCards/><small>{period === "TODAY" ? "Today's paid total" : "Paid total"}</small><strong>{money(data.summary.grossPaidCents)}</strong><span>{period === "TODAY" ? "Payments received today" : `${periodLabel} payments`}</span></article>
+      <article><WalletCards/><small>{period === "TODAY" ? "Today's invoice payments" : "Invoice payments"}</small><strong>{money(data.summary.grossPaidCents)}</strong><span>{period === "TODAY" ? "Invoice principal received today" : `${periodLabel} invoice principal`} · {money(data.summary.cardFeeCents)} card fees</span></article>
       <article><RotateCcw/><small>Refunded</small><strong>{money(data.summary.refundedCents)}</strong><span>Refunds attached to matching sales</span></article>
       <article><BarChart3/><small>Net sales</small><strong>{money(data.summary.netSalesCents)}</strong><span>Paid less refunded</span></article>
       <article><ReceiptText/><small>Paid invoices</small><strong>{data.summary.paidInvoices}</strong><span>Matching completed payments</span></article>
@@ -66,7 +66,7 @@ export function AdminSalesReports() {
       <button type="button" className="admin-button" onClick={reset}><RotateCcw/>Reset filters</button>
       <a className="admin-button primary" href={csvUrl}><Download/>Download filtered CSV</a>
     </div>
-    <div className="admin-table-wrap"><table><thead><tr><th>Paid</th><th>Invoice</th><th>Customer</th><th>Items</th><th>Gross</th><th>Refunded</th><th>Net</th></tr></thead><tbody>{data.sales.length ? data.sales.map((row) => <tr key={text(row.id)}><td>{paidDate(row.paid_at)}</td><td><b>{text(row.invoice_number)}</b><small>{text(row.fulfillment_method).replaceAll("_", " ")}</small></td><td>{text(row.customer)}</td><td>{(Array.isArray(row.items) ? row.items as Row[] : []).map((line, index) => <small key={`${text(line.name)}-${index}`}>{text(line.name)} · {text(line.quantity)} {sellingUnitLabel(line.sellingUnit, Number(line.quantity))}</small>)}</td><td>{money(row.amount_paid_cents)}</td><td>{money(row.amount_refunded_cents)}</td><td><b>{money(Number(row.amount_paid_cents) - Number(row.amount_refunded_cents))}</b></td></tr>) : <tr><td colSpan={7}>No paid sales match these filters.</td></tr>}</tbody></table></div>
+    <div className="admin-table-wrap"><table><thead><tr><th>Paid</th><th>Invoice</th><th>Customer</th><th>Items</th><th>Principal</th><th>Card fee</th><th>Charged</th></tr></thead><tbody>{data.sales.length ? data.sales.map((row) => <tr key={text(row.id)}><td>{paidDate(row.paid_at)}</td><td><b>{text(row.invoice_number)}</b><small>{text(row.fulfillment_method).replaceAll("_", " ")}</small></td><td>{text(row.customer)}</td><td>{(Array.isArray(row.items) ? row.items as Row[] : []).map((line, index) => <small key={`${text(line.name)}-${index}`}>{text(line.name)} · {text(line.quantity)} {sellingUnitLabel(line.sellingUnit, Number(line.quantity))}</small>)}</td><td>{money(row.principal_amount_cents)}</td><td>{money(row.card_fee_cents)}</td><td><b>{money(row.amount_paid_cents)}</b></td></tr>) : <tr><td colSpan={7}>No paid sales match these filters.</td></tr>}</tbody></table></div>
     <div className="gate-message invoice-retention-notice"><b>Accounting history remains available</b><span>Invoice PDFs expire after 30 days, but paid sales, refunds, product details, and exports remain in this report.</span></div>
     <div className="admin-card export-list"><h3>Additional CSV exports</h3>{exports.map(([type,label]) => <a className="setting-row" href={`/api/admin/exports/${type}`} key={type}><span>{label}</span><b>Download CSV</b></a>)}</div>
   </>;

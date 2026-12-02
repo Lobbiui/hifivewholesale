@@ -58,6 +58,12 @@ type OrderRequestRow = {
   order_source?: string;
   invoice_status?: string | null;
   invoice_expires_at?: Date | string | null;
+  payment_terms?: "DUE_IN_FULL" | "NET_15";
+  payment_due_at?: Date | string | null;
+  deposit_percent_bps?: number;
+  minimum_installment_percent_bps?: number;
+  card_fee_rate_bps?: number;
+  card_fee_paid_cents?: number;
 };
 
 export async function GET() {
@@ -68,6 +74,8 @@ export async function GET() {
     `SELECT r.id, r.order_number, r.invoice_number, r.state, r.fulfillment_method, r.estimated_total_cents,
             r.pricing_pending, r.submitted_at, r.payment_status, r.amount_paid_cents,
             r.amount_refunded_cents,r.order_source,r.invoice_status,r.invoice_expires_at,
+            r.payment_terms,r.payment_due_at,r.deposit_percent_bps,
+            r.minimum_installment_percent_bps,r.card_fee_rate_bps,r.card_fee_paid_cents,
             COALESCE(SUM(i.quantity_cases), 0)::int AS item_count,
             f.method AS shipping_method, f.status AS shipping_status, f.tracking_number,
             f.tracking_url, f.service_level, f.package_count, f.estimated_delivery_date,
@@ -240,6 +248,18 @@ function serializeOrder(row: OrderRequestRow) {
       .replace(/^./, (value) => value.toUpperCase()),
     amountPaid: (row.amount_paid_cents ?? 0) / 100,
     amountRefunded: (row.amount_refunded_cents ?? 0) / 100,
+    cardFeesPaid: (row.card_fee_paid_cents ?? 0) / 100,
+    remainingBalance: Math.max(0,
+      Number(row.estimated_total_cents ?? 0) - Number(row.amount_paid_cents ?? 0),
+    ) / 100,
+    paymentTerms: row.payment_terms ?? "DUE_IN_FULL",
+    paymentDueAt: row.payment_due_at ? new Date(row.payment_due_at).toISOString() : null,
+    depositPercent: Number(row.deposit_percent_bps ?? 10000) / 100,
+    minimumInstallmentPercent: Number(row.minimum_installment_percent_bps ?? 10000) / 100,
+    cardFeeRatePercent: Number(row.card_fee_rate_bps ?? 0) / 100,
+    overdue: Boolean(row.payment_due_at) &&
+      new Date(row.payment_due_at!).getTime() < Date.now() &&
+      Number(row.amount_paid_cents ?? 0) < Number(row.estimated_total_cents ?? 0),
     manualInvoice: row.order_source === "MANUAL_INVOICE",
     invoiceStatus: row.invoice_status,
     invoiceExpiresAt: row.invoice_expires_at
@@ -247,8 +267,8 @@ function serializeOrder(row: OrderRequestRow) {
       : null,
     invoicePayable:
       row.order_source === "MANUAL_INVOICE" &&
-      row.invoice_status === "ISSUED" &&
-      (row.payment_status ?? "UNPAID") === "UNPAID" &&
+      ["ISSUED", "PARTIALLY_PAID"].includes(row.invoice_status ?? "") &&
+      ["UNPAID", "PARTIALLY_PAID"].includes(row.payment_status ?? "UNPAID") &&
       Boolean(row.invoice_expires_at) &&
       new Date(row.invoice_expires_at!).getTime() > Date.now(),
     invoiceAvailable:

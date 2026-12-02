@@ -8,6 +8,12 @@ import { queueAndSendEmail } from "@/lib/server/email";
 import { issueInvoiceNumber } from "@/lib/server/invoice-number";
 import { publicSiteOrigin } from "@/lib/server/public-origin";
 import type { SellingUnit } from "@/lib/selling-unit";
+import {
+  cardFeeChargingEnabled,
+  NET_15_DEPOSIT_BPS,
+  NET_15_MINIMUM_INSTALLMENT_BPS,
+  paymentTerms,
+} from "@/lib/invoice-terms";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,6 +25,8 @@ const invoiceFields = {
   purchaseOrder: z.string().trim().max(120).default(""),
   notes: z.string().trim().max(4000).default(""),
   shippingCents: z.number().int().min(0).max(10_000_000).default(0),
+  paymentTerms: z.enum(paymentTerms).default("DUE_IN_FULL"),
+  cardFeeRatePercent: z.number().min(0).max(3).default(0),
   items: z.array(z.object({
     variantId: z.string().min(1),
     quantity: z.number().int().min(1).max(999),
@@ -82,12 +90,18 @@ export async function GET() {
     database.query(
       `SELECT r.id,r.order_number,r.invoice_number,r.organization_id,r.sales_rep_user_id,r.fulfillment_method,
               r.purchase_order_number,r.shipping_cents,r.invoice_notes,
-              r.invoice_status,r.invoice_issued_at,r.invoice_expires_at,
+              r.invoice_status,r.invoice_issued_at,r.invoice_expires_at,r.payment_due_at,
+              r.payment_terms,r.deposit_percent_bps,r.minimum_installment_percent_bps,
+              r.card_fee_rate_bps,r.card_fee_paid_cents,r.amount_paid_cents,
               r.estimated_total_cents,r.payment_status,r.commission_rate_bps,
               r.commission_earned_cents,o.display_name AS customer,rep.display_name AS sales_rep,
               CURRENT_TIMESTAMP<r.invoice_expires_at AND r.invoice_status<>'VOID' AS invoice_available,
               CURRENT_TIMESTAMP<r.invoice_expires_at AND r.invoice_status='ISSUED'
-                AND r.payment_status='UNPAID' AS can_edit,
+                AND r.payment_status='UNPAID'
+                AND NOT EXISTS (
+                  SELECT 1 FROM payment_transactions pending
+                  WHERE pending.order_request_id=r.id AND pending.status='PENDING'
+                ) AS can_edit,
               (SELECT COALESCE(jsonb_agg(jsonb_build_object(
                 'variantId',COALESCE(i.product_snapshot_json->>'variantId',split_part(i.catalog_product_id,':',2)),
                 'quantity',i.quantity_cases,
@@ -111,6 +125,7 @@ export async function GET() {
     products: products.rows,
     reps: reps.rows,
     invoices: invoices.rows,
+    cardFeeChargingEnabled: cardFeeChargingEnabled(),
   });
 }
 
@@ -136,6 +151,15 @@ export async function POST(request: Request) {
   }
 
   const data = parsed.data;
+  const cardFeeRateBps = Math.round(data.cardFeeRatePercent * 100);
+  if (cardFeeRateBps > 0 && !cardFeeChargingEnabled())
+    return NextResponse.json({
+      ok: false,
+      message: "Credit-card fees remain disabled until the merchant processor confirms surcharge eligibility.",
+    }, { status: 422 });
+  const depositPercentBps = data.paymentTerms === "NET_15" ? NET_15_DEPOSIT_BPS : 10000;
+  const minimumInstallmentPercentBps = data.paymentTerms === "NET_15"
+    ? NET_15_MINIMUM_INSTALLMENT_BPS : 10000;
   const customer = await database.query<{ id: string; email: string; buyer_user_id: string }>(
     `SELECT o.id,owner.email,owner.id AS buyer_user_id FROM organizations o
        JOIN LATERAL (
@@ -177,6 +201,8 @@ export async function POST(request: Request) {
              FROM order_request_items i JOIN order_requests r ON r.id=i.order_request_id
             WHERE r.id=$1 AND r.order_source='MANUAL_INVOICE' AND r.invoice_status='ISSUED'
               AND r.payment_status='UNPAID' AND CURRENT_TIMESTAMP<r.invoice_expires_at
+              AND NOT EXISTS (SELECT 1 FROM payment_transactions pending
+                WHERE pending.order_request_id=r.id AND pending.status='PENDING')
               AND ($3::boolean=FALSE OR r.sales_rep_user_id=$2)`,
           [data.id, staff.id, staff.role === "SALES_REP"],
         )
@@ -222,12 +248,17 @@ export async function POST(request: Request) {
         shipping_cents: number;
         estimated_total_cents: number;
         invoice_notes: string | null;
+        payment_terms: string;
+        card_fee_rate_bps: number;
       }>(
         `SELECT order_number,invoice_number,organization_id,sales_rep_user_id,fulfillment_method,
-                purchase_order_number,shipping_cents,estimated_total_cents,invoice_notes
+                purchase_order_number,shipping_cents,estimated_total_cents,invoice_notes,
+                payment_terms,card_fee_rate_bps
            FROM order_requests
           WHERE id=$1 AND order_source='MANUAL_INVOICE' AND invoice_status='ISSUED'
             AND payment_status='UNPAID' AND CURRENT_TIMESTAMP<invoice_expires_at
+            AND NOT EXISTS (SELECT 1 FROM payment_transactions pending
+              WHERE pending.order_request_id=order_requests.id AND pending.status='PENDING')
             AND ($3::boolean=FALSE OR sales_rep_user_id=$2)
           FOR UPDATE`,
         [data.id, staff.id, staff.role === "SALES_REP"],
@@ -240,11 +271,15 @@ export async function POST(request: Request) {
            purchase_order_number=NULLIF($6,''),subtotal_cents=$7,hdcp_tax_cents=$8,
            shipping_cents=$9,estimated_total_cents=$10,sales_rep_user_id=$11,
            invoice_notes=NULLIF($12,''),commission_rate_bps=$13,commission_earned_cents=0,
+           payment_terms=$14,deposit_percent_bps=$15,minimum_installment_percent_bps=$16,
+           card_fee_rate_bps=$17,
+           payment_due_at=invoice_issued_at+CASE WHEN $14='NET_15' THEN INTERVAL '15 days' ELSE INTERVAL '0 days' END,
            updated_at=CURRENT_TIMESTAMP
          WHERE id=$1`,
         [data.id, data.customerId, customer.rows[0].buyer_user_id, data.fulfillmentMethod,
           customer.rows[0].email, data.purchaseOrder, subtotalCents, hdcpTaxCents,
-          data.shippingCents,totalCents,salesRepId,data.notes,commissionRateBps],
+          data.shippingCents,totalCents,salesRepId,data.notes,commissionRateBps,
+          data.paymentTerms,depositPercentBps,minimumInstallmentPercentBps,cardFeeRateBps],
       );
       await replaceInvoiceItems(transaction, data.id, priced);
       await transaction.query(
@@ -252,7 +287,7 @@ export async function POST(request: Request) {
          VALUES ($1,$2,$3,'MANUAL_INVOICE_UPDATED','ORDER_REQUEST',$4,$5,$6)`,
         [randomUUID(), staff.id, data.customerId, data.id, prior,
           { orderNumber: prior.order_number, totalCents, salesRepId, fulfillmentMethod: data.fulfillmentMethod,
-            itemCount: priced.length }],
+            itemCount: priced.length,paymentTerms:data.paymentTerms,cardFeeRateBps }],
       );
       const displayNumber = prior.invoice_number ?? prior.order_number;
       await queueAndSendEmail(transaction, {
@@ -277,25 +312,30 @@ export async function POST(request: Request) {
          id,order_number,invoice_number,organization_id,buyer_user_id,state,fulfillment_method,contact_email,
          purchase_order_number,subtotal_cents,hdcp_tax_cents,shipping_cents,estimated_total_cents,
          pricing_pending,idempotency_key,payment_status,payment_provider,order_source,created_by_user_id,
-         sales_rep_user_id,invoice_status,invoice_issued_at,invoice_expires_at,invoice_notes,commission_rate_bps
+         sales_rep_user_id,invoice_status,invoice_issued_at,invoice_expires_at,invoice_notes,commission_rate_bps,
+         payment_terms,payment_due_at,deposit_percent_bps,minimum_installment_percent_bps,card_fee_rate_bps
        ) VALUES ($1,$2,$3,$4,$5,'READY_FOR_CHECKOUT',$6,$7,NULLIF($8,''),$9,$10,$11,$12,FALSE,$13,
          'UNPAID','AUTHORIZE_NET','MANUAL_INVOICE',$14,$15,'ISSUED',CURRENT_TIMESTAMP,
-         CURRENT_TIMESTAMP+INTERVAL '30 days',NULLIF($16,''),$17)`,
+         CURRENT_TIMESTAMP+INTERVAL '30 days',NULLIF($16,''),$17,$18,
+         CURRENT_TIMESTAMP+CASE WHEN $18='NET_15' THEN INTERVAL '15 days' ELSE INTERVAL '0 days' END,
+         $19,$20,$21)`,
       [id, orderNumber, invoiceNumber, data.customerId, customer.rows[0].buyer_user_id, data.fulfillmentMethod,
         customer.rows[0].email, data.purchaseOrder, subtotalCents, hdcpTaxCents, data.shippingCents,
-        totalCents, randomUUID(), staff.id, salesRepId, data.notes, commissionRateBps],
+        totalCents, randomUUID(), staff.id, salesRepId, data.notes, commissionRateBps,
+        data.paymentTerms,depositPercentBps,minimumInstallmentPercentBps,cardFeeRateBps],
     );
     await insertInvoiceItems(transaction, id, priced);
     await transaction.query(
       `INSERT INTO audit_events (id,actor_user_id,organization_id,action,aggregate_type,aggregate_id,after_json)
        VALUES ($1,$2,$3,'MANUAL_INVOICE_ISSUED','ORDER_REQUEST',$4,$5)`,
-      [randomUUID(), staff.id, data.customerId, id, { orderNumber, invoiceNumber, totalCents, salesRepId }],
+      [randomUUID(), staff.id, data.customerId, id, { orderNumber, invoiceNumber, totalCents, salesRepId,
+        paymentTerms:data.paymentTerms,cardFeeRateBps }],
     );
     await queueAndSendEmail(transaction, {
       templateKey: "manual_invoice_issued",
       recipient: customer.rows[0].email,
       subject: `HiFive invoice ${invoiceNumber}`,
-      text: `HiFive Supply issued invoice ${invoiceNumber} for $${(totalCents / 100).toFixed(2)}. Sign in to your buyer account to review and pay it within 30 days: ${publicSiteOrigin(request)}/account`,
+      text: `HiFive Supply issued invoice ${invoiceNumber} for $${(totalCents / 100).toFixed(2)}. ${data.paymentTerms === "NET_15" ? "A 50% deposit is due now, later payments must be at least 25% of the original invoice total, and the balance is due within 15 days." : "Payment is due in full."} Sign in to review and pay: ${publicSiteOrigin(request)}/account`,
     });
     return { id, orderNumber: invoiceNumber, totalCents };
   });
