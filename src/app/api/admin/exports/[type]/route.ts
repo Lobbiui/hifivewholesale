@@ -2,7 +2,7 @@ import { getAdminIdentity } from "@/lib/server/admin-auth";
 import { getDatabase } from "@/lib/server/database";
 export const runtime="nodejs";export const dynamic="force-dynamic";
 const queries:Record<string,string>={
- orders:`SELECT COALESCE(r.invoice_number,r.order_number) AS invoice_number,r.order_number,r.state,r.fulfillment_method,o.display_name AS customer,r.contact_email,r.purchase_order_number,r.subtotal_cents,r.hdcp_tax_cents,r.sales_tax_cents,r.shipping_cents,r.estimated_total_cents,r.payment_status,r.amount_paid_cents,r.amount_refunded_cents,r.payment_provider,r.payment_provider_reference,r.paid_at,r.submitted_at FROM order_requests r JOIN organizations o ON o.id=r.organization_id ORDER BY r.submitted_at DESC`,
+ orders:`SELECT COALESCE(r.invoice_number,r.order_number) AS invoice_number,r.order_number,r.state,r.fulfillment_method,o.display_name AS customer,r.contact_email,r.purchase_order_number,r.subtotal_cents,r.hdcp_tax_cents,r.sales_tax_cents,r.shipping_cents,r.estimated_total_cents,r.payment_terms,r.payment_due_at,r.payment_status,r.amount_paid_cents,r.card_fee_paid_cents,r.amount_refunded_cents,r.payment_provider,r.payment_provider_reference,r.paid_at,r.submitted_at FROM order_requests r JOIN organizations o ON o.id=r.organization_id ORDER BY r.submitted_at DESC`,
  "order-history":`SELECT COALESCE(r.invoice_number,r.order_number) AS invoice_number,r.order_number,r.submitted_at,o.display_name AS customer,r.contact_email,
    r.purchase_order_number,r.fulfillment_method,r.state,
    i.product_name_snapshot AS product,i.quantity_cases,COALESCE(i.product_snapshot_json->>'sellingUnit','CASE') AS selling_unit,i.case_price_cents,
@@ -34,15 +34,15 @@ const queries:Record<string,string>={
    JOIN organizations o ON o.id=r.organization_id
    ORDER BY f.updated_at DESC`,
  commissions:`SELECT rep.display_name AS sales_rep,rep.email,COALESCE(r.invoice_number,r.order_number) AS invoice_number,r.order_number,o.display_name AS customer,
-   r.invoice_issued_at,r.invoice_expires_at,r.invoice_status,r.payment_status,r.estimated_total_cents,
+   r.invoice_issued_at,r.invoice_expires_at,r.invoice_status,r.payment_terms,r.payment_due_at,r.payment_status,r.subtotal_cents,r.estimated_total_cents,
    r.amount_paid_cents,r.amount_refunded_cents,r.commission_rate_bps,r.commission_earned_cents
    FROM order_requests r JOIN users rep ON rep.id=r.sales_rep_user_id
    JOIN organizations o ON o.id=r.organization_id WHERE r.order_source='MANUAL_INVOICE'
    ORDER BY rep.display_name,r.invoice_issued_at DESC`,
  "manual-invoices":`SELECT COALESCE(r.invoice_number,r.order_number) AS invoice_number,r.order_number,o.display_name AS customer,rep.display_name AS sales_rep,
-   r.invoice_status,r.invoice_issued_at,r.invoice_expires_at,r.fulfillment_method,
+   r.invoice_status,r.invoice_issued_at,r.invoice_expires_at,r.payment_terms,r.payment_due_at,r.fulfillment_method,
    r.subtotal_cents,r.hdcp_tax_cents,r.shipping_cents,r.estimated_total_cents,r.payment_status,
-   r.amount_paid_cents,r.amount_refunded_cents,r.purchase_order_number
+   r.amount_paid_cents,r.card_fee_rate_bps,r.card_fee_paid_cents,r.amount_refunded_cents,r.purchase_order_number
    FROM order_requests r JOIN organizations o ON o.id=r.organization_id
    LEFT JOIN users rep ON rep.id=r.sales_rep_user_id WHERE r.order_source='MANUAL_INVOICE'
    ORDER BY r.invoice_issued_at DESC`,

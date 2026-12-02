@@ -19,13 +19,13 @@ const centralDay = `date_trunc('day',CURRENT_TIMESTAMP AT TIME ZONE 'America/Chi
 const centralWeek = `date_trunc('week',CURRENT_TIMESTAMP AT TIME ZONE 'America/Chicago')`;
 const centralMonth = `date_trunc('month',CURRENT_TIMESTAMP AT TIME ZONE 'America/Chicago')`;
 const periodSql: Record<(typeof periods)[number], string> = {
-  TODAY: `r.paid_at>=(${centralDay} AT TIME ZONE 'America/Chicago') AND r.paid_at<((${centralDay}+INTERVAL '1 day') AT TIME ZONE 'America/Chicago')`,
-  YESTERDAY: `r.paid_at>=((${centralDay}-INTERVAL '1 day') AT TIME ZONE 'America/Chicago') AND r.paid_at<(${centralDay} AT TIME ZONE 'America/Chicago')`,
-  THIS_WEEK: `r.paid_at>=(${centralWeek} AT TIME ZONE 'America/Chicago') AND r.paid_at<((${centralWeek}+INTERVAL '1 week') AT TIME ZONE 'America/Chicago')`,
-  LAST_7_DAYS: `r.paid_at>=((${centralDay}-INTERVAL '6 days') AT TIME ZONE 'America/Chicago') AND r.paid_at<((${centralDay}+INTERVAL '1 day') AT TIME ZONE 'America/Chicago')`,
-  LAST_30_DAYS: `r.paid_at>=((${centralDay}-INTERVAL '29 days') AT TIME ZONE 'America/Chicago') AND r.paid_at<((${centralDay}+INTERVAL '1 day') AT TIME ZONE 'America/Chicago')`,
-  THIS_MONTH: `r.paid_at>=(${centralMonth} AT TIME ZONE 'America/Chicago') AND r.paid_at<((${centralMonth}+INTERVAL '1 month') AT TIME ZONE 'America/Chicago')`,
-  LAST_MONTH: `r.paid_at>=((${centralMonth}-INTERVAL '1 month') AT TIME ZONE 'America/Chicago') AND r.paid_at<(${centralMonth} AT TIME ZONE 'America/Chicago')`,
+  TODAY: `t.updated_at>=(${centralDay} AT TIME ZONE 'America/Chicago') AND t.updated_at<((${centralDay}+INTERVAL '1 day') AT TIME ZONE 'America/Chicago')`,
+  YESTERDAY: `t.updated_at>=((${centralDay}-INTERVAL '1 day') AT TIME ZONE 'America/Chicago') AND t.updated_at<(${centralDay} AT TIME ZONE 'America/Chicago')`,
+  THIS_WEEK: `t.updated_at>=(${centralWeek} AT TIME ZONE 'America/Chicago') AND t.updated_at<((${centralWeek}+INTERVAL '1 week') AT TIME ZONE 'America/Chicago')`,
+  LAST_7_DAYS: `t.updated_at>=((${centralDay}-INTERVAL '6 days') AT TIME ZONE 'America/Chicago') AND t.updated_at<((${centralDay}+INTERVAL '1 day') AT TIME ZONE 'America/Chicago')`,
+  LAST_30_DAYS: `t.updated_at>=((${centralDay}-INTERVAL '29 days') AT TIME ZONE 'America/Chicago') AND t.updated_at<((${centralDay}+INTERVAL '1 day') AT TIME ZONE 'America/Chicago')`,
+  THIS_MONTH: `t.updated_at>=(${centralMonth} AT TIME ZONE 'America/Chicago') AND t.updated_at<((${centralMonth}+INTERVAL '1 month') AT TIME ZONE 'America/Chicago')`,
+  LAST_MONTH: `t.updated_at>=((${centralMonth}-INTERVAL '1 month') AT TIME ZONE 'America/Chicago') AND t.updated_at<(${centralMonth} AT TIME ZONE 'America/Chicago')`,
   ALL: "TRUE",
 };
 
@@ -37,6 +37,8 @@ type ReportRow = {
   fulfillment_method: string;
   amount_paid_cents: number;
   amount_refunded_cents: number;
+  principal_amount_cents: number;
+  card_fee_cents: number;
   items: unknown;
 };
 
@@ -45,6 +47,7 @@ type ReportSummary = {
   refunded_cents: number | string;
   net_sales_cents: number | string;
   paid_invoices: number | string;
+  card_fee_cents: number | string;
 };
 
 export async function GET(request: Request) {
@@ -57,7 +60,7 @@ export async function GET(request: Request) {
 
   const data = parsed.data;
   const values: SqlValue[] = [];
-  const where = ["r.payment_status='PAID'", "r.paid_at IS NOT NULL", periodSql[data.period]];
+  const where = ["t.status='APPROVED'", periodSql[data.period]];
   if (data.customerId) {
     values.push(data.customerId);
     where.push(`r.organization_id=$${values.length}`);
@@ -81,28 +84,30 @@ export async function GET(request: Request) {
   const database = await getDatabase();
   const [sales, summary, customers, categories] = await Promise.all([
     database.query<ReportRow>(
-      `SELECT r.id,COALESCE(r.invoice_number,r.order_number) AS invoice_number,r.paid_at,
-              o.display_name AS customer,r.fulfillment_method,r.amount_paid_cents,r.amount_refunded_cents,
+      `SELECT t.id,r.id AS order_id,COALESCE(r.invoice_number,r.order_number) AS invoice_number,t.updated_at AS paid_at,
+              o.display_name AS customer,r.fulfillment_method,t.amount_cents AS amount_paid_cents,
+              0 AS amount_refunded_cents,t.principal_amount_cents,t.card_fee_cents,
               COALESCE(jsonb_agg(jsonb_build_object(
                 'name',i.product_name_snapshot,'quantity',i.quantity_cases,
                 'sellingUnit',COALESCE(i.product_snapshot_json->>'sellingUnit','CASE'),
                 'subtotalCents',i.line_subtotal_cents,'taxCents',i.hdcp_tax_cents
               ) ORDER BY i.created_at) FILTER (WHERE i.id IS NOT NULL),'[]'::jsonb) AS items
-         FROM order_requests r
+         FROM payment_transactions t JOIN order_requests r ON r.id=t.order_request_id
          JOIN organizations o ON o.id=r.organization_id
          LEFT JOIN order_request_items i ON i.order_request_id=r.id
-        WHERE ${where.join(" AND ")}
-        GROUP BY r.id,o.display_name
-        ORDER BY r.paid_at DESC
+        WHERE t.operation='CHARGE' AND ${where.join(" AND ")}
+        GROUP BY t.id,r.id,o.display_name
+        ORDER BY t.updated_at DESC
         ${data.format === "json" ? "LIMIT 500" : ""}`,
       values,
     ),
     database.query<ReportSummary>(
-      `SELECT COALESCE(SUM(r.amount_paid_cents),0) AS gross_paid_cents,
-              COALESCE(SUM(r.amount_refunded_cents),0) AS refunded_cents,
-              COALESCE(SUM(r.amount_paid_cents-r.amount_refunded_cents),0) AS net_sales_cents,
-              COUNT(*) AS paid_invoices
-         FROM order_requests r
+      `SELECT COALESCE(SUM(CASE WHEN t.operation='CHARGE' THEN t.principal_amount_cents ELSE 0 END),0) AS gross_paid_cents,
+              COALESCE(SUM(CASE WHEN t.operation='REFUND' THEN t.principal_amount_cents ELSE 0 END),0) AS refunded_cents,
+              COALESCE(SUM(CASE WHEN t.operation='CHARGE' THEN t.principal_amount_cents WHEN t.operation='REFUND' THEN -t.principal_amount_cents ELSE 0 END),0) AS net_sales_cents,
+              COUNT(DISTINCT r.id) FILTER (WHERE t.operation='CHARGE') AS paid_invoices,
+              COALESCE(SUM(CASE WHEN t.operation='CHARGE' THEN t.card_fee_cents ELSE 0 END),0) AS card_fee_cents
+         FROM payment_transactions t JOIN order_requests r ON r.id=t.order_request_id
         WHERE ${where.join(" AND ")}`,
       values,
     ),
@@ -126,6 +131,7 @@ export async function GET(request: Request) {
       refundedCents: Number(totals?.refunded_cents ?? 0),
       netSalesCents: Number(totals?.net_sales_cents ?? 0),
       paidInvoices: Number(totals?.paid_invoices ?? 0),
+      cardFeeCents: Number(totals?.card_fee_cents ?? 0),
     },
     sales: sales.rows,
     customers: customers.rows,
@@ -136,14 +142,14 @@ export async function GET(request: Request) {
 function csvResponse(rows: ReportRow[], period: string) {
   const cell = (value: unknown) => `"${String(value ?? "").replaceAll('"', '""')}"`;
   const lines = [
-    ["Invoice", "Paid at", "Customer", "Fulfillment", "Gross paid", "Refunded", "Net", "Items"].map(cell).join(","),
+    ["Invoice", "Paid at", "Customer", "Fulfillment", "Invoice principal", "Card fee", "Total charged", "Items"].map(cell).join(","),
     ...rows.map((row) => {
       const items = Array.isArray(row.items)
         ? row.items.map((item) => `${String((item as Record<string, unknown>).name ?? "")} x${String((item as Record<string, unknown>).quantity ?? "")}`).join("; ")
         : "";
       return [row.invoice_number, new Date(row.paid_at).toISOString(), row.customer, row.fulfillment_method,
-        (Number(row.amount_paid_cents) / 100).toFixed(2), (Number(row.amount_refunded_cents) / 100).toFixed(2),
-        ((Number(row.amount_paid_cents) - Number(row.amount_refunded_cents)) / 100).toFixed(2), items].map(cell).join(",");
+        (Number(row.principal_amount_cents) / 100).toFixed(2), (Number(row.card_fee_cents) / 100).toFixed(2),
+        (Number(row.amount_paid_cents) / 100).toFixed(2), items].map(cell).join(",");
     }),
   ];
   return new Response(lines.join("\r\n"), {

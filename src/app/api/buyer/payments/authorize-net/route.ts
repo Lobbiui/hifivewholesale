@@ -238,9 +238,9 @@ export async function POST(request: Request) {
     }
     await transaction.query(
       `INSERT INTO payment_transactions (
-         id,order_request_id,operation,status,amount_cents,idempotency_key,
+         id,order_request_id,operation,status,amount_cents,principal_amount_cents,card_fee_cents,idempotency_key,
          initiated_by_user_id
-       ) VALUES ($1,$2,'CHARGE','PENDING',$3,$4,$5)`,
+       ) VALUES ($1,$2,'CHARGE','PENDING',$3,$3,0,$4,$5)`,
       [
         attemptId,
         orderId,

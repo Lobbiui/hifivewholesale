@@ -82,9 +82,9 @@ export async function POST(request: Request) {
   try {
     await database.query(
       `INSERT INTO payment_transactions (
-         id,order_request_id,operation,status,amount_cents,reference_transaction_id,
+         id,order_request_id,operation,status,amount_cents,principal_amount_cents,card_fee_cents,reference_transaction_id,
          idempotency_key,initiated_by_user_id
-       ) VALUES ($1,$2,$3,'PENDING',$4,$5,$6,$7)`,
+       ) VALUES ($1,$2,$3,'PENDING',$4,$4,0,$5,$6,$7)`,
       [
         transactionId,
         order.id,
@@ -161,9 +161,7 @@ export async function POST(request: Request) {
                   payment_status=CASE
                     WHEN amount_refunded_cents+$2>=amount_paid_cents THEN 'REFUNDED'
                     ELSE 'PARTIALLY_REFUNDED' END,
-                  commission_earned_cents=ROUND(
-                    GREATEST(amount_paid_cents-(amount_refunded_cents+$2),0)*commission_rate_bps/10000.0
-                  )::int,
+                  commission_earned_cents=0,
                   updated_at=CURRENT_TIMESTAMP
             WHERE id=$1`,
           [order.id, amountCents],

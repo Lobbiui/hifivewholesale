@@ -54,6 +54,14 @@ type BuyerOrder = {
   invoiceExpiresAt: string | null;
   invoicePayable: boolean;
   invoiceAvailable: boolean;
+  remainingBalance: number;
+  cardFeesPaid: number;
+  paymentTerms: string;
+  paymentDueAt: string | null;
+  depositPercent: number;
+  minimumInstallmentPercent: number;
+  cardFeeRatePercent: number;
+  overdue: boolean;
 };
 type Address = {
   id: string;
@@ -324,6 +332,10 @@ export default function BuyerAccountPage() {
                               ).toLocaleDateString()}
                             </small>
                           ) : null}
+                          {order.manualInvoice && order.paymentDueAt ? <small>
+                            {order.overdue ? "Overdue since" : "Payment due"}{" "}
+                            {new Date(order.paymentDueAt).toLocaleDateString()}
+                          </small> : null}
                         </div>
                         <span>
                           {order.itemCount} items · {order.method}
@@ -331,6 +343,9 @@ export default function BuyerAccountPage() {
                             Payment: {order.paymentStatus}
                             {order.amountPaid > 0
                               ? ` · $${order.amountPaid.toFixed(2)}`
+                              : ""}
+                            {order.remainingBalance > 0
+                              ? ` · $${order.remainingBalance.toFixed(2)} remaining`
                               : ""}
                             {order.amountRefunded > 0
                               ? ` · $${order.amountRefunded.toFixed(2)} returned`
@@ -347,7 +362,13 @@ export default function BuyerAccountPage() {
                         <BuyerInvoicePayment
                           invoiceId={order.id}
                           amount={order.estimatedTotal}
+                          amountPaid={order.amountPaid}
+                          paymentTerms={order.paymentTerms}
+                          depositPercent={order.depositPercent}
+                          minimumInstallmentPercent={order.minimumInstallmentPercent}
+                          cardFeeRatePercent={order.cardFeeRatePercent}
                           payable={order.invoicePayable}
+                          overdue={order.overdue}
                           onPaid={() => window.location.reload()}
                         />
                       ) : null}

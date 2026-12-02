@@ -5,12 +5,19 @@ import { hasValidRequestOrigin } from "@/lib/server/admin-auth";
 import { canProcessAuthorizeNetFor, chargeAuthorizeNet, type AuthorizeNetResult } from "@/lib/server/authorize-net";
 import { getBuyerIdentity } from "@/lib/server/buyer-auth";
 import { getDatabase } from "@/lib/server/database";
+import {
+  cardFeeCents,
+  cardFeeChargingEnabled,
+  paymentRequirements,
+  type PaymentTerms,
+} from "@/lib/invoice-terms";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const input = z.object({
   idempotencyKey: z.string().uuid(),
+  principalAmountCents: z.number().int().min(1).max(100_000_000),
   opaqueData: z.object({
     dataDescriptor: z.string().min(1).max(128),
     dataValue: z.string().min(20).max(4096),
@@ -29,6 +36,13 @@ type Invoice = {
   invoice_status: string;
   payment_status: string;
   commission_rate_bps: number;
+  subtotal_cents: number;
+  amount_paid_cents: number;
+  card_fee_paid_cents: number;
+  payment_terms: PaymentTerms;
+  deposit_percent_bps: number;
+  minimum_installment_percent_bps: number;
+  card_fee_rate_bps: number;
 };
 
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
@@ -58,24 +72,49 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 
   const found = await database.query<Invoice>(
     `SELECT id,order_number,invoice_number,organization_id,contact_email,purchase_order_number,
-            estimated_total_cents,invoice_expires_at,invoice_status,payment_status,commission_rate_bps
+            estimated_total_cents,invoice_expires_at,invoice_status,payment_status,commission_rate_bps,
+            subtotal_cents,amount_paid_cents,card_fee_paid_cents,payment_terms,
+            deposit_percent_bps,minimum_installment_percent_bps,card_fee_rate_bps
        FROM order_requests
       WHERE id=$1 AND buyer_user_id=$2 AND organization_id=$3 AND order_source='MANUAL_INVOICE'`,
     [id, buyer.id, buyer.organizationId],
   );
   const invoice = found.rows[0];
   if (!invoice) return NextResponse.json({ ok: false, message: "Invoice not found." }, { status: 404 });
-  if (invoice.invoice_status !== "ISSUED" || invoice.payment_status !== "UNPAID")
+  if (!["ISSUED", "PARTIALLY_PAID"].includes(invoice.invoice_status) ||
+      !["UNPAID", "PARTIALLY_PAID"].includes(invoice.payment_status))
     return NextResponse.json({ ok: false, message: "This invoice is not available for payment." }, { status: 422 });
   if (new Date(invoice.invoice_expires_at).getTime() <= Date.now())
     return NextResponse.json({ ok: false, message: "This invoice has expired. Contact HiFive for a new invoice." }, { status: 410 });
 
+  const requirements = paymentRequirements({
+    totalCents: invoice.estimated_total_cents,
+    paidCents: invoice.amount_paid_cents,
+    terms: invoice.payment_terms,
+    depositBps: invoice.deposit_percent_bps,
+    minimumInstallmentBps: invoice.minimum_installment_percent_bps,
+  });
+  const principalAmountCents = parsed.data.principalAmountCents;
+  if (principalAmountCents < requirements.minimumCents || principalAmountCents > requirements.balanceCents)
+    return NextResponse.json({
+      ok: false,
+      message: `Choose a payment between $${(requirements.minimumCents / 100).toFixed(2)} and $${(requirements.balanceCents / 100).toFixed(2)}.`,
+    }, { status: 422 });
+  const feeCents = cardFeeCents(
+    principalAmountCents,
+    invoice.card_fee_rate_bps,
+    cardFeeChargingEnabled(),
+  );
+  const chargeAmountCents = principalAmountCents + feeCents;
   const attemptId = `payment_${randomUUID()}`;
   try {
     await database.query(
-      `INSERT INTO payment_transactions (id,order_request_id,operation,status,amount_cents,idempotency_key,initiated_by_user_id)
-       VALUES ($1,$2,'CHARGE','PENDING',$3,$4,$5)`,
-      [attemptId, invoice.id, invoice.estimated_total_cents, parsed.data.idempotencyKey, buyer.id],
+      `INSERT INTO payment_transactions (
+         id,order_request_id,operation,status,amount_cents,principal_amount_cents,card_fee_cents,
+         idempotency_key,initiated_by_user_id
+       ) VALUES ($1,$2,'CHARGE','PENDING',$3,$4,$5,$6,$7)`,
+      [attemptId, invoice.id, chargeAmountCents, principalAmountCents, feeCents,
+        parsed.data.idempotencyKey, buyer.id],
     );
   } catch {
     return NextResponse.json(
@@ -87,7 +126,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const displayNumber = invoice.invoice_number ?? invoice.order_number;
   try {
     result = await chargeAuthorizeNet({
-      amountCents: invoice.estimated_total_cents,
+      amountCents: chargeAmountCents,
       dataDescriptor: parsed.data.opaqueData.dataDescriptor,
       dataValue: parsed.data.opaqueData.dataValue,
       orderNumber: displayNumber,
@@ -109,25 +148,39 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       [attemptId, result.status, result.transactionId, result.responseCode, result.reasonCode,
         result.message, result.authorizationCode, result.accountType, result.maskedAccountNumber],
     );
-    const paymentStatus = result.status === "APPROVED" ? "PAID" : result.status === "HELD" ? "HELD" : "UNPAID";
-    const state = result.status === "APPROVED" ? "CONVERTED" : result.status === "HELD" ? "PRICING_REVIEW" : "READY_FOR_CHECKOUT";
+    const newPaidCents = invoice.amount_paid_cents + principalAmountCents;
+    const fullyPaid = newPaidCents >= invoice.estimated_total_cents;
+    const paymentStatus = result.status === "APPROVED"
+      ? fullyPaid ? "PAID" : "PARTIALLY_PAID"
+      : result.status === "HELD" ? "HELD" : invoice.payment_status;
+    const state = result.status === "APPROVED" && fullyPaid
+      ? "CONVERTED" : result.status === "HELD" ? "PRICING_REVIEW" : "READY_FOR_CHECKOUT";
     await transaction.query(
       `UPDATE order_requests SET state=$2,payment_status=$3,
-       amount_paid_cents=CASE WHEN $3='PAID' THEN estimated_total_cents ELSE 0 END,
-       payment_provider_reference=$4,paid_at=CASE WHEN $3='PAID' THEN CURRENT_TIMESTAMP ELSE NULL END,
-       invoice_status=CASE WHEN $3='PAID' THEN 'PAID' ELSE invoice_status END,
-       commission_earned_cents=CASE WHEN $3='PAID' THEN ROUND(estimated_total_cents*commission_rate_bps/10000.0)::int ELSE 0 END,
+       amount_paid_cents=CASE WHEN $5 THEN amount_paid_cents+$6 ELSE amount_paid_cents END,
+       card_fee_paid_cents=CASE WHEN $5 THEN card_fee_paid_cents+$7 ELSE card_fee_paid_cents END,
+       payment_provider_reference=COALESCE($4,payment_provider_reference),
+       paid_at=CASE WHEN $3='PAID' THEN CURRENT_TIMESTAMP ELSE paid_at END,
+       invoice_status=CASE WHEN $3='PAID' THEN 'PAID' WHEN $3='PARTIALLY_PAID' THEN 'PARTIALLY_PAID' ELSE invoice_status END,
+       commission_earned_cents=CASE WHEN $3='PAID' THEN ROUND(subtotal_cents*commission_rate_bps/10000.0)::int ELSE 0 END,
        updated_at=CURRENT_TIMESTAMP WHERE id=$1`,
-      [invoice.id, state, paymentStatus, result.transactionId],
+      [invoice.id, state, paymentStatus, result.transactionId, result.status === "APPROVED",
+        principalAmountCents, feeCents],
     );
     await transaction.query(
       `INSERT INTO audit_events (id,actor_user_id,organization_id,action,aggregate_type,aggregate_id,after_json)
        VALUES ($1,$2,$3,$4,'ORDER_REQUEST',$5,$6)`,
       [randomUUID(), buyer.id, buyer.organizationId, `MANUAL_INVOICE_PAYMENT_${result.status}`, invoice.id,
-        { amountCents: invoice.estimated_total_cents, transactionId: result.transactionId }],
+        { principalAmountCents,cardFeeCents:feeCents,chargeAmountCents,
+          transactionId: result.transactionId,fullyPaid }],
     );
   });
   const ok = result.status === "APPROVED" || result.status === "HELD";
-  return NextResponse.json({ ok, message: result.status === "APPROVED" ? "Invoice paid and order confirmed." : result.status === "HELD" ? "The payment is being reviewed." : result.status === "DECLINED" ? "The payment was declined." : "The payment could not be confirmed." },
+  return NextResponse.json({ ok, message: result.status === "APPROVED"
+    ? principalAmountCents + invoice.amount_paid_cents >= invoice.estimated_total_cents
+      ? "Invoice paid in full and order confirmed."
+      : "Payment received. The remaining invoice balance is still payable."
+    : result.status === "HELD" ? "The payment is being reviewed."
+      : result.status === "DECLINED" ? "The payment was declined." : "The payment could not be confirmed." },
     { status: result.status === "APPROVED" ? 201 : result.status === "HELD" ? 202 : result.status === "DECLINED" ? 402 : 502 });
 }
