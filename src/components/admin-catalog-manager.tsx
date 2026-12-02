@@ -42,6 +42,7 @@ type ProductOption = {
   name: string;
   upc: string;
   unitsPerCase: number;
+  sellingUnit: "CASE" | "UNIT";
   price: number | null;
   cost: number | null;
   hdcpTaxProfile: HdcpTaxSelection;
@@ -464,6 +465,7 @@ export function AdminCatalogManager() {
         name: option.name,
         upc: option.upc,
         unitsPerCase: option.unitsPerCase,
+        sellingUnit: option.sellingUnit,
         price: option.price,
         cost: option.cost,
         hdcpTaxProfile: option.hdcpTaxProfile,
@@ -545,6 +547,7 @@ export function AdminCatalogManager() {
               name: "Standard",
               upc: "",
               unitsPerCase: 1,
+              sellingUnit: "CASE",
               price: null,
               cost: null,
               hdcpTaxProfile: "INHERIT",
@@ -982,7 +985,7 @@ export function AdminCatalogManager() {
               <legend>Shopper options / flavors</legend>
               <p>
                 Each option is grouped under this single product profile and may
-                have its own case price and inventory. Hidden Clover identifiers
+                have its own selling unit, price, and inventory. Hidden Clover identifiers
                 remain intact.
               </p>
               {options.map((option, index) => (
@@ -1014,12 +1017,31 @@ export function AdminCatalogManager() {
                     />
                   </label>
                   <label>
-                    Units/case
+                    Sold as
+                    <select
+                      value={option.sellingUnit}
+                      onChange={(event) => {
+                        updateOption(
+                          index,
+                          "sellingUnit",
+                          event.target.value as "CASE" | "UNIT",
+                        );
+                        if (event.target.value === "UNIT")
+                          updateOption(index, "unitsPerCase", 1);
+                      }}
+                    >
+                      <option value="CASE">Case</option>
+                      <option value="UNIT">Individual unit</option>
+                    </select>
+                  </label>
+                  <label>
+                    {option.sellingUnit === "UNIT" ? "Units per sale" : "Units/case"}
                     <input
                       name="optionUnits"
                       type="number"
                       min="1"
                       value={option.unitsPerCase}
+                      disabled={option.sellingUnit === "UNIT"}
                       onChange={(event) =>
                         updateOption(
                           index,
@@ -1031,7 +1053,7 @@ export function AdminCatalogManager() {
                     />
                   </label>
                   <label>
-                    Case price
+                    {option.sellingUnit === "UNIT" ? "Unit price" : "Case price"}
                     <input
                       name="optionPrice"
                       type="number"
@@ -1071,7 +1093,7 @@ export function AdminCatalogManager() {
                     {option.sale ? (
                       <>
                         <label>
-                          Sale case price
+                          {option.sellingUnit === "UNIT" ? "Sale unit price" : "Sale case price"}
                           <input
                             type="number"
                             min="0.01"
@@ -1342,6 +1364,7 @@ export function AdminCatalogManager() {
                       name: "",
                       upc: "",
                       unitsPerCase: 1,
+                      sellingUnit: "CASE",
                       price: null,
                       cost: null,
                       hdcpTaxProfile: "INHERIT",
@@ -1765,7 +1788,7 @@ export function AdminCatalogManager() {
                     <th>Product shot</th>
                     <th>COA</th>
                     <th>On hand</th>
-                    <th>Case price</th>
+                    <th>Selling price</th>
                     <th>Case cost</th>
                     <th>Availability</th>
                   </tr>
@@ -1860,7 +1883,7 @@ export function AdminCatalogManager() {
             </div>
             <div>
               <span>
-                <small>Case price</small>
+                <small>Selling price</small>
                 <b>
                   {product.variants[0]?.price === null || !product.variants[0]
                     ? "Pending"

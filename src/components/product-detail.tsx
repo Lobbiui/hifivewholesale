@@ -20,6 +20,7 @@ import {
 import { useState } from "react";
 import type { Product } from "@/lib/data";
 import { formatSaleEnd } from "@/lib/scheduled-sales";
+import { sellingUnitLabel, sellingUnitTitle } from "@/lib/selling-unit";
 import { useCart } from "./cart-provider";
 import { ProductCard } from "./product-card";
 
@@ -52,6 +53,7 @@ export function ProductDetail({
         saleEndsAt: selectedVariant.saleEndsAt,
         onSale: selectedVariant.onSale,
         unitsPerCase: selectedVariant.unitsPerCase,
+        sellingUnit: selectedVariant.sellingUnit,
         hdcpTaxProfile: selectedVariant.hdcpTaxProfile,
         hdcpTaxValue: selectedVariant.hdcpTaxValue,
         images: selectedVariant.images?.length
@@ -184,7 +186,7 @@ export function ProductDetail({
             </div>
             <div className="price-block">
               <div>
-                <small>Wholesale case price</small>
+                <small>Wholesale {sellingUnitLabel(selectedProduct.sellingUnit)} price</small>
                 <strong>
                   {hasOptions && !selectedVariant
                     ? "Select an option"
@@ -224,17 +226,17 @@ export function ProductDetail({
                   onClick={() =>
                     setQuantity((current) => Math.max(1, current - 1))
                   }
-                  aria-label="Decrease case quantity"
+                  aria-label={`Decrease ${sellingUnitLabel(selectedProduct.sellingUnit)} quantity`}
                 >
                   <Minus />
                 </button>
                 <div>
                   <strong>{quantity}</strong>
-                  <small>{quantity === 1 ? "case" : "cases"}</small>
+                  <small>{sellingUnitLabel(selectedProduct.sellingUnit, quantity)}</small>
                 </div>
                 <button
                   onClick={() => setQuantity((current) => current + 1)}
-                  aria-label="Increase case quantity"
+                  aria-label={`Increase ${sellingUnitLabel(selectedProduct.sellingUnit)} quantity`}
                 >
                   <Plus />
                 </button>
@@ -261,7 +263,7 @@ export function ProductDetail({
                 ) : (
                   <>
                     <ShoppingBag />
-                    Add {quantity} {quantity === 1 ? "case" : "cases"}
+                    Add {quantity} {sellingUnitLabel(selectedProduct.sellingUnit, quantity)}
                   </>
                 )}
               </button>
@@ -321,7 +323,7 @@ export function ProductDetail({
       </section>
       <div className="mobile-purchase-bar">
         <div>
-          <small>Wholesale case</small>
+          <small>Wholesale {sellingUnitTitle(selectedProduct.sellingUnit).toLowerCase()}</small>
           <strong>
             {hasOptions && !selectedVariant
               ? "Select an option"
@@ -356,7 +358,7 @@ export function ProductDetail({
           ) : (
             <>
               <ShoppingBag />
-              Add {quantity} {quantity === 1 ? "case" : "cases"}
+              Add {quantity} {sellingUnitLabel(selectedProduct.sellingUnit, quantity)}
             </>
           )}
         </button>

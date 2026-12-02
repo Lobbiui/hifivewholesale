@@ -35,6 +35,7 @@ const submitSchema = z
 type OrderRequestRow = {
   id: string;
   order_number: string;
+  invoice_number?: string | null;
   state: string;
   fulfillment_method: string;
   estimated_total_cents: number | null;
@@ -64,7 +65,7 @@ export async function GET() {
   if (!buyer) return NextResponse.json({ ok: false }, { status: 401 });
   const database = await getDatabase();
   const result = await database.query<OrderRequestRow>(
-    `SELECT r.id, r.order_number, r.state, r.fulfillment_method, r.estimated_total_cents,
+    `SELECT r.id, r.order_number, r.invoice_number, r.state, r.fulfillment_method, r.estimated_total_cents,
             r.pricing_pending, r.submitted_at, r.payment_status, r.amount_paid_cents,
             r.amount_refunded_cents,r.order_source,r.invoice_status,r.invoice_expires_at,
             COALESCE(SUM(i.quantity_cases), 0)::int AS item_count,
@@ -222,7 +223,7 @@ export async function POST(request: Request) {
 function serializeOrder(row: OrderRequestRow) {
   return {
     id: row.id,
-    orderNumber: row.order_number,
+    orderNumber: row.invoice_number ?? row.order_number,
     status: row.state
       .replaceAll("_", " ")
       .toLowerCase()

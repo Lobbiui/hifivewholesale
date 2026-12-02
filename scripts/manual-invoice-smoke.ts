@@ -22,14 +22,29 @@ async function main() {
       INSERT INTO sales_rep_customer_assignments (sales_rep_user_id,organization_id,assigned_by_user_id)
       VALUES ('rep','customer','owner');
       INSERT INTO order_requests (
-        id,order_number,organization_id,buyer_user_id,state,fulfillment_method,contact_email,
+        id,order_number,invoice_number,organization_id,buyer_user_id,state,fulfillment_method,contact_email,
         estimated_total_cents,pricing_pending,idempotency_key,payment_status,order_source,
         created_by_user_id,sales_rep_user_id,invoice_status,invoice_issued_at,invoice_expires_at,
         commission_rate_bps
-      ) VALUES ('invoice','HF-INV-TEST','customer','buyer','READY_FOR_CHECKOUT','SHIP',
+      ) VALUES ('invoice','HF-INV-TEST','001522','customer','buyer','READY_FOR_CHECKOUT','SHIP',
         'buyer@example.com',10000,FALSE,'invoice-key','UNPAID','MANUAL_INVOICE','rep','rep',
         'ISSUED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP+INTERVAL '30 days',750);
+      INSERT INTO products (id,name,brand,category,status)
+      VALUES ('flower','HiFive Exotic Hemp Flower','HiFive','Flower','PUBLISHED');
+      INSERT INTO product_variants (id,product_id,variant_name,units_per_case,selling_unit,wholesale_price_cents,online_sellable)
+      VALUES ('flower-unit','flower','Standard',1,'UNIT',2500,TRUE);
     `);
+    const sequence = await database.query<{ value: number | string }>(
+      `UPDATE invoice_number_counters SET next_value=next_value+1 WHERE scope='HIFIVE'
+       RETURNING next_value-1 AS value`,
+    );
+    if (Number(sequence.rows[0]?.value) !== 1523)
+      throw new Error("The production invoice sequence did not start at 001523.");
+    const unit = await database.query<{ selling_unit: string; units_per_case: number }>(
+      "SELECT selling_unit,units_per_case FROM product_variants WHERE id='flower-unit'",
+    );
+    if (unit.rows[0]?.selling_unit !== "UNIT" || unit.rows[0]?.units_per_case !== 1)
+      throw new Error("Individual-unit product configuration failed.");
     const editable = await database.query<{ id: string }>(
       `UPDATE order_requests SET shipping_cents=1500,estimated_total_cents=11500,updated_at=CURRENT_TIMESTAMP
         WHERE id='invoice' AND order_source='MANUAL_INVOICE' AND invoice_status='ISSUED'

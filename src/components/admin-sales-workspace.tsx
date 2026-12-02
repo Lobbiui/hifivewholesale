@@ -2,6 +2,7 @@
 
 import { Download, FilePlus2, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { sellingUnitLabel } from "@/lib/selling-unit";
 
 type Row = Record<string, unknown>;
 type Line = {
@@ -147,7 +148,8 @@ export function AdminSalesWorkspace() {
   const editInvoice = (row: Row) => {
     const invoiceItems = Array.isArray(row.items) ? row.items as Row[] : [];
     setEditingId(text(row.id));
-    setEditingOrderNumber(text(row.order_number));
+    const displayNumber = text(row.invoice_number) || text(row.order_number);
+    setEditingOrderNumber(displayNumber);
     setCustomerId(text(row.organization_id));
     setSalesRepId(text(row.sales_rep_user_id));
     setFulfillmentMethod(text(row.fulfillment_method) || "DELIVERY");
@@ -160,7 +162,7 @@ export function AdminSalesWorkspace() {
       quantity: Math.max(1, number(item.quantity)),
       customPrice: item.customCasePriceCents == null ? "" : (number(item.customCasePriceCents) / 100).toFixed(2),
     })) : [{ key: crypto.randomUUID(), variantId: "", quantity: 1, customPrice: "" }]);
-    setMessage(`Editing ${text(row.order_number)}. Saving will recalculate totals and notify the customer.`);
+    setMessage(`Editing ${displayNumber}. Saving will recalculate totals and notify the customer.`);
     window.setTimeout(() => invoiceForm.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 0);
   };
   const voidInvoice = async (id: string) => {
@@ -349,13 +351,13 @@ export function AdminSalesWorkspace() {
                       {text(row.product_name)} — {text(row.variant_name)} ·{" "}
                       {row.case_price_cents == null
                         ? "Price required"
-                        : money(row.case_price_cents)}
+                        : `${money(row.case_price_cents)} / ${sellingUnitLabel(row.selling_unit)}`}
                     </option>
                   ))}
                 </select>
               </label>
               <label>
-                Cases
+                {sellingUnitLabel(selected.get(line.variantId)?.selling_unit, line.quantity)}
                 <input
                   type="number"
                   min="1"
@@ -377,7 +379,7 @@ export function AdminSalesWorkspace() {
               </label>
               {canCustomPrice ? (
                 <label>
-                  Custom case price ($)
+                  Custom {sellingUnitLabel(selected.get(line.variantId)?.selling_unit)} price ($)
                   <input
                     type="number"
                     min="0"
@@ -447,7 +449,7 @@ export function AdminSalesWorkspace() {
               return (
                 <tr key={text(row.id)}>
                   <td>
-                    <b>{text(row.order_number)}</b>
+                    <b>{text(row.invoice_number) || text(row.order_number)}</b>
                     <small>
                       {text(row.invoice_status)} ·{" "}
                       {new Date(text(row.invoice_issued_at)).toLocaleString()}

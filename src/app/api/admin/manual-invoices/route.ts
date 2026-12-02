@@ -5,7 +5,9 @@ import { calculateHdcpTax, type HdcpTaxProfile } from "@/lib/hdcp-tax";
 import { getStaffIdentity, hasValidRequestOrigin } from "@/lib/server/admin-auth";
 import { getDatabase, type Database } from "@/lib/server/database";
 import { queueAndSendEmail } from "@/lib/server/email";
+import { issueInvoiceNumber } from "@/lib/server/invoice-number";
 import { publicSiteOrigin } from "@/lib/server/public-origin";
+import type { SellingUnit } from "@/lib/selling-unit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -34,6 +36,7 @@ type CatalogRow = {
   product_name: string;
   variant_name: string;
   units_per_case: number;
+  selling_unit: SellingUnit;
   case_price_cents: number | null;
   hdcp_tax_profile: HdcpTaxProfile;
   hdcp_tax_value: number | string;
@@ -77,7 +80,7 @@ export async function GET() {
             WHERE u.system_role='SALES_REP' AND u.status='ACTIVE' ORDER BY u.display_name`,
         ),
     database.query(
-      `SELECT r.id,r.order_number,r.organization_id,r.sales_rep_user_id,r.fulfillment_method,
+      `SELECT r.id,r.order_number,r.invoice_number,r.organization_id,r.sales_rep_user_id,r.fulfillment_method,
               r.purchase_order_number,r.shipping_cents,r.invoice_notes,
               r.invoice_status,r.invoice_issued_at,r.invoice_expires_at,
               r.estimated_total_cents,r.payment_status,r.commission_rate_bps,
@@ -187,7 +190,7 @@ export async function POST(request: Request) {
   if (data.items.some((item) => item.customCasePriceCents != null) && !customPricingEnabled)
     return NextResponse.json({ ok: false, message: "Custom pricing is not enabled for this sales representative." }, { status: 403 });
   if (data.items.some((item) => byId.get(item.variantId)!.case_price_cents === null && item.customCasePriceCents == null))
-    return NextResponse.json({ ok: false, message: "A selected item requires a case price." }, { status: 422 });
+    return NextResponse.json({ ok: false, message: "A selected item requires a selling price." }, { status: 422 });
 
   const priced = data.items.map((item) => {
     const product = byId.get(item.variantId)!;
@@ -211,6 +214,7 @@ export async function POST(request: Request) {
     const updated = await database.transaction(async (transaction) => {
       const existing = await transaction.query<{
         order_number: string;
+        invoice_number: string | null;
         organization_id: string;
         sales_rep_user_id: string | null;
         fulfillment_method: string;
@@ -219,7 +223,7 @@ export async function POST(request: Request) {
         estimated_total_cents: number;
         invoice_notes: string | null;
       }>(
-        `SELECT order_number,organization_id,sales_rep_user_id,fulfillment_method,
+        `SELECT order_number,invoice_number,organization_id,sales_rep_user_id,fulfillment_method,
                 purchase_order_number,shipping_cents,estimated_total_cents,invoice_notes
            FROM order_requests
           WHERE id=$1 AND order_source='MANUAL_INVOICE' AND invoice_status='ISSUED'
@@ -250,13 +254,14 @@ export async function POST(request: Request) {
           { orderNumber: prior.order_number, totalCents, salesRepId, fulfillmentMethod: data.fulfillmentMethod,
             itemCount: priced.length }],
       );
+      const displayNumber = prior.invoice_number ?? prior.order_number;
       await queueAndSendEmail(transaction, {
         templateKey: "manual_invoice_updated",
         recipient: customer.rows[0].email,
-        subject: `Updated HiFive invoice ${prior.order_number}`,
-        text: `HiFive Supply updated invoice ${prior.order_number}. The revised total is $${(totalCents / 100).toFixed(2)}. Sign in to your buyer account to review and pay it before the original expiration date: ${publicSiteOrigin(request)}/account`,
+        subject: `Updated HiFive invoice ${displayNumber}`,
+        text: `HiFive Supply updated invoice ${displayNumber}. The revised total is $${(totalCents / 100).toFixed(2)}. Sign in to your buyer account to review and pay it before the original expiration date: ${publicSiteOrigin(request)}/account`,
       });
-      return { id: data.id, orderNumber: prior.order_number, totalCents };
+      return { id: data.id, orderNumber: displayNumber, totalCents };
     });
     if (!updated)
       return NextResponse.json({ ok: false, message: "Only an unpaid, active invoice may be edited." }, { status: 422 });
@@ -265,17 +270,18 @@ export async function POST(request: Request) {
 
   const id = `request_${randomUUID()}`;
   const orderNumber = `HF-INV-${randomBytes(4).toString("hex").toUpperCase()}`;
-  await database.transaction(async (transaction) => {
+  const created = await database.transaction(async (transaction) => {
+    const invoiceNumber = await issueInvoiceNumber(transaction);
     await transaction.query(
       `INSERT INTO order_requests (
-         id,order_number,organization_id,buyer_user_id,state,fulfillment_method,contact_email,
+         id,order_number,invoice_number,organization_id,buyer_user_id,state,fulfillment_method,contact_email,
          purchase_order_number,subtotal_cents,hdcp_tax_cents,shipping_cents,estimated_total_cents,
          pricing_pending,idempotency_key,payment_status,payment_provider,order_source,created_by_user_id,
          sales_rep_user_id,invoice_status,invoice_issued_at,invoice_expires_at,invoice_notes,commission_rate_bps
-       ) VALUES ($1,$2,$3,$4,'READY_FOR_CHECKOUT',$5,$6,NULLIF($7,''),$8,$9,$10,$11,FALSE,$12,
-         'UNPAID','AUTHORIZE_NET','MANUAL_INVOICE',$13,$14,'ISSUED',CURRENT_TIMESTAMP,
-         CURRENT_TIMESTAMP+INTERVAL '30 days',NULLIF($15,''),$16)`,
-      [id, orderNumber, data.customerId, customer.rows[0].buyer_user_id, data.fulfillmentMethod,
+       ) VALUES ($1,$2,$3,$4,$5,'READY_FOR_CHECKOUT',$6,$7,NULLIF($8,''),$9,$10,$11,$12,FALSE,$13,
+         'UNPAID','AUTHORIZE_NET','MANUAL_INVOICE',$14,$15,'ISSUED',CURRENT_TIMESTAMP,
+         CURRENT_TIMESTAMP+INTERVAL '30 days',NULLIF($16,''),$17)`,
+      [id, orderNumber, invoiceNumber, data.customerId, customer.rows[0].buyer_user_id, data.fulfillmentMethod,
         customer.rows[0].email, data.purchaseOrder, subtotalCents, hdcpTaxCents, data.shippingCents,
         totalCents, randomUUID(), staff.id, salesRepId, data.notes, commissionRateBps],
     );
@@ -283,16 +289,17 @@ export async function POST(request: Request) {
     await transaction.query(
       `INSERT INTO audit_events (id,actor_user_id,organization_id,action,aggregate_type,aggregate_id,after_json)
        VALUES ($1,$2,$3,'MANUAL_INVOICE_ISSUED','ORDER_REQUEST',$4,$5)`,
-      [randomUUID(), staff.id, data.customerId, id, { orderNumber, totalCents, salesRepId }],
+      [randomUUID(), staff.id, data.customerId, id, { orderNumber, invoiceNumber, totalCents, salesRepId }],
     );
     await queueAndSendEmail(transaction, {
       templateKey: "manual_invoice_issued",
       recipient: customer.rows[0].email,
-      subject: `HiFive invoice ${orderNumber}`,
-      text: `HiFive Supply issued invoice ${orderNumber} for $${(totalCents / 100).toFixed(2)}. Sign in to your buyer account to review and pay it within 30 days: ${publicSiteOrigin(request)}/account`,
+      subject: `HiFive invoice ${invoiceNumber}`,
+      text: `HiFive Supply issued invoice ${invoiceNumber} for $${(totalCents / 100).toFixed(2)}. Sign in to your buyer account to review and pay it within 30 days: ${publicSiteOrigin(request)}/account`,
     });
+    return { id, orderNumber: invoiceNumber, totalCents };
   });
-  return NextResponse.json({ ok: true, invoice: { id, orderNumber, totalCents } }, { status: 201 });
+  return NextResponse.json({ ok: true, invoice: created }, { status: 201 });
 }
 
 type PricedInvoiceItem = {
@@ -318,13 +325,14 @@ async function insertInvoiceItems(database: Database, invoiceId: string, items: 
         `${row.product.product_name} — ${row.product.variant_name}`, row.item.quantity, row.price,
         row.tax.lineSubtotalCents, row.tax.profile, row.tax.configuredValue, row.tax.totalTaxCents,
         row.tax, { productId: row.product.product_id, variantId: row.product.variant_id,
+          sellingUnit: row.product.selling_unit,
           regularCasePriceCents: row.product.case_price_cents, customPrice: row.item.customCasePriceCents != null }],
     );
   }
 }
 
 const catalogQuery = `SELECT v.id AS variant_id,p.id AS product_id,p.name AS product_name,
-  v.variant_name,COALESCE(v.units_per_case,1)::int AS units_per_case,
+  v.variant_name,COALESCE(v.units_per_case,1)::int AS units_per_case,v.selling_unit,
   COALESCE(s.sale_price_cents,v.wholesale_price_cents) AS case_price_cents,
   COALESCE(v.hdcp_tax_profile,p.hdcp_tax_profile)::text AS hdcp_tax_profile,
   COALESCE(v.hdcp_tax_value,p.hdcp_tax_value)::numeric AS hdcp_tax_value

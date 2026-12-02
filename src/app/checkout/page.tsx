@@ -15,6 +15,7 @@ import {
   Truck,
 } from "lucide-react";
 import { useCart } from "@/components/cart-provider";
+import { sellingUnitLabel } from "@/lib/selling-unit";
 import { useLanguage } from "@/components/language-provider";
 
 type BuyerIdentity = {
@@ -118,7 +119,7 @@ export default function CheckoutPage() {
     const approvedBuyer = buyer;
     if (!approvedBuyer) return setMessage(copy.checkout.approvedOnly);
     if (!items.length)
-      return setMessage("Add at least one case before submitting your order.");
+      return setMessage("Add at least one product before submitting your order.");
     const form = new FormData(event.currentTarget);
     setSubmitting(true);
     setMessage("");
@@ -187,7 +188,7 @@ export default function CheckoutPage() {
         });
         const result = (await response.json()) as {
           message?: string;
-          order?: { orderNumber: string; paymentStatus: string };
+          order?: { orderNumber: string; invoiceNumber?: string | null; paymentStatus: string };
           pricingChanged?: boolean;
         };
         if (!response.ok || !result.order) {
@@ -202,7 +203,7 @@ export default function CheckoutPage() {
         }
         clear();
         setSubmittedPayment(result.order.paymentStatus);
-        setSubmittedOrder(result.order.orderNumber);
+        setSubmittedOrder(result.order.invoiceNumber || result.order.orderNumber);
       } catch {
         setMessage(
           "The payment response could not be confirmed. Do not submit again; contact HiFive so the transaction can be checked.",
@@ -318,13 +319,13 @@ export default function CheckoutPage() {
                   </small>
                   <div
                     className="cart-quantity"
-                    aria-label={`Case quantity for ${item.name}`}
+                    aria-label={`${sellingUnitLabel(item.sellingUnit)} quantity for ${item.name}`}
                   >
                     <button
                       onClick={() =>
                         setQuantity(item.cartKey, item.quantity - 1)
                       }
-                      aria-label="Decrease case quantity"
+                      aria-label={`Decrease ${sellingUnitLabel(item.sellingUnit)} quantity`}
                     >
                       <Minus />
                     </button>
@@ -333,11 +334,11 @@ export default function CheckoutPage() {
                       onClick={() =>
                         setQuantity(item.cartKey, item.quantity + 1)
                       }
-                      aria-label="Increase case quantity"
+                      aria-label={`Increase ${sellingUnitLabel(item.sellingUnit)} quantity`}
                     >
                       <Plus />
                     </button>
-                    <small>{item.quantity === 1 ? "case" : "cases"}</small>
+                    <small>{sellingUnitLabel(item.sellingUnit, item.quantity)}</small>
                   </div>
                 </div>
                 <strong className={item.onSale ? "cart-sale-price" : ""}>

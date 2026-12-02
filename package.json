@@ -18,6 +18,7 @@
     "product:check": "node scripts/product-fields-smoke.mjs",
     "tax:check": "tsx scripts/hdcp-tax-smoke.ts",
     "sales:check": "tsx scripts/scheduled-sales-smoke.ts",
+    "reports:check": "tsx scripts/sales-reporting-smoke.ts",
     "invoices:check": "tsx scripts/manual-invoice-smoke.ts",
     "staff:check": "tsx scripts/staff-login-smoke.ts",
     "vendor:check": "tsx scripts/vendor-portal-smoke.ts",

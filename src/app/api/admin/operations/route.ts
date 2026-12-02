@@ -26,7 +26,7 @@ export async function GET() {
   if (!await getAdminIdentity()) return NextResponse.json({ ok: false }, { status: 401 });
   const database = await getDatabase();
   const [orders, customers, brands, loyalty, promotions, blogs, distributors, tiers, markets, emails, contacts] = await Promise.all([
-    database.query(`SELECT r.id, r.order_number, r.state, r.fulfillment_method, r.contact_email,
+    database.query(`SELECT r.id, r.order_number, r.invoice_number, r.state, r.fulfillment_method, r.contact_email,
       r.purchase_order_number, r.subtotal_cents, r.hdcp_tax_cents,
       r.sales_tax_cents, r.shipping_cents, r.estimated_total_cents,
       r.pricing_pending, r.submitted_at,r.order_source,r.invoice_status,r.invoice_issued_at,

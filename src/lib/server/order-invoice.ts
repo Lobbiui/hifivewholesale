@@ -3,7 +3,7 @@ import type { Database } from "./database";
 import { generateInvoicePdf } from "./invoice-pdf";
 
 type InvoiceOrder = {
-  order_number: string; submitted_at: Date | string; invoice_expires_at: Date | string | null;
+  order_number: string; invoice_number: string | null; submitted_at: Date | string; invoice_expires_at: Date | string | null;
   contact_email: string; purchase_order_number: string | null; fulfillment_method: string;
   estimated_total_cents: number | null; subtotal_cents: number; hdcp_tax_cents: number;
   sales_tax_cents: number; shipping_cents: number; payment_status: string;
@@ -15,7 +15,7 @@ type InvoiceOrder = {
 export async function createOrderInvoice(database: Database, orderId: string) {
   const [orders, items] = await Promise.all([
     database.query<InvoiceOrder>(
-      `SELECT r.order_number,COALESCE(r.invoice_issued_at,r.submitted_at) AS submitted_at,
+      `SELECT r.order_number,r.invoice_number,COALESCE(r.invoice_issued_at,r.submitted_at) AS submitted_at,
               r.invoice_expires_at,r.contact_email,r.purchase_order_number,
               r.fulfillment_method,r.estimated_total_cents,r.subtotal_cents,r.hdcp_tax_cents,
               r.sales_tax_cents,r.shipping_cents,r.payment_status,r.amount_paid_cents,
@@ -31,8 +31,8 @@ export async function createOrderInvoice(database: Database, orderId: string) {
         WHERE r.id=$1`,
       [orderId],
     ),
-    database.query<{ product_name_snapshot: string; quantity_cases: number; case_price_cents: number | null; hdcp_tax_cents: number }>(
-      "SELECT product_name_snapshot,quantity_cases,case_price_cents,hdcp_tax_cents FROM order_request_items WHERE order_request_id=$1 ORDER BY created_at",
+    database.query<{ product_name_snapshot: string; quantity_cases: number; case_price_cents: number | null; hdcp_tax_cents: number; selling_unit: string }>(
+      "SELECT product_name_snapshot,quantity_cases,case_price_cents,hdcp_tax_cents,COALESCE(product_snapshot_json->>'sellingUnit','CASE') AS selling_unit FROM order_request_items WHERE order_request_id=$1 ORDER BY created_at",
       [orderId],
     ),
   ]);
@@ -46,8 +46,9 @@ export async function createOrderInvoice(database: Database, orderId: string) {
   const address = [order.line1, order.line2,
     [order.city, order.region].filter(Boolean).join(", ") + (order.postal_code ? ` ${order.postal_code}` : "")]
     .filter((line): line is string => Boolean(line?.trim()));
+  const displayNumber = order.invoice_number ?? order.order_number;
   const pdf = generateInvoicePdf({
-    orderNumber: order.order_number, submittedAt, expiresAt, companyName: order.company_name,
+    orderNumber: displayNumber, submittedAt, expiresAt, companyName: order.company_name,
     contactName: order.contact_name ?? "", contactEmail: order.contact_email,
     purchaseOrderNumber: order.purchase_order_number, fulfillmentMethod: order.fulfillment_method,
     paymentStatus: order.payment_status, paymentReference: order.payment_provider_reference,
@@ -57,8 +58,8 @@ export async function createOrderInvoice(database: Database, orderId: string) {
     amountRefundedCents: order.amount_refunded_cents, address,
     items: items.rows.map((item) => ({ name: item.product_name_snapshot,
       quantityCases: item.quantity_cases, casePriceCents: item.case_price_cents,
-      hdcpTaxCents: item.hdcp_tax_cents })),
+      hdcpTaxCents: item.hdcp_tax_cents, sellingUnit: item.selling_unit })),
   });
   return { expired: false as const, expiresAt, pdf,
-    filename: `HiFive-invoice-${order.order_number.replace(/[^A-Za-z0-9-]/g, "-")}.pdf` };
+    filename: `HiFive-invoice-${displayNumber.replace(/[^A-Za-z0-9-]/g, "-")}.pdf` };
 }
