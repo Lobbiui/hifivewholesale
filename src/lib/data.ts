@@ -1,5 +1,6 @@
 import catalog from "./catalog.generated.json";
 import type { HdcpTaxProfile } from "./hdcp-tax";
+import type { SellingUnit } from "./selling-unit";
 
 export type Product = {
   id: string;
@@ -22,6 +23,7 @@ export type Product = {
   hdcpTaxProfile?: HdcpTaxProfile;
   hdcpTaxValue?: number;
   unitsPerCase?: number;
+  sellingUnit?: SellingUnit;
   color: string;
   accent: string;
   badge?: string;
@@ -36,6 +38,7 @@ export type ProductVariant = {
   id: string;
   name: string;
   unitsPerCase: number;
+  sellingUnit?: SellingUnit;
   price: number | null;
   casePrice: number | null;
   regularPrice?: number | null;

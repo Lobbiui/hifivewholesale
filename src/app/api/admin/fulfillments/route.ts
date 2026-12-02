@@ -30,6 +30,7 @@ const fulfillmentSchema = z.object({
 
 type FulfillmentResult = {
   order_number: string;
+  invoice_number: string | null;
   contact_email: string;
   customer: string;
   previous_status: string | null;
@@ -67,7 +68,7 @@ export async function POST(request: Request) {
   const database = await getDatabase();
   const result = await database.transaction(async (transaction) => {
     const order = await transaction.query<FulfillmentResult>(
-      `SELECT r.order_number, r.contact_email, o.display_name AS customer,
+      `SELECT r.order_number,r.invoice_number,r.contact_email,o.display_name AS customer,
               f.status AS previous_status
          FROM order_requests r
          JOIN organizations o ON o.id = r.organization_id
@@ -146,6 +147,7 @@ export async function POST(request: Request) {
   ].includes(data.status);
   let notification = "not_requested";
   if (shouldNotify) {
+    const displayNumber = result.invoice_number ?? result.order_number;
     const readableStatus = data.status.replaceAll("_", " ").toLowerCase();
     const trackingLine = trackingUrl
       ? `\nUPS tracking: ${trackingNumber}\n${trackingUrl}`
@@ -153,8 +155,8 @@ export async function POST(request: Request) {
     const email = await queueAndSendEmail(database, {
       templateKey: "fulfillment_status",
       to: result.contact_email,
-      subject: `${result.order_number} — ${readableStatus}`,
-      text: `Hi ${result.customer},\n\nYour HiFive Supply order ${result.order_number} is ${readableStatus}.${trackingLine}${data.customerNotes ? `\n\n${data.customerNotes}` : ""}\n\nHiFive Supply`,
+      subject: `${displayNumber} — ${readableStatus}`,
+      text: `Hi ${result.customer},\n\nYour HiFive Supply order ${displayNumber} is ${readableStatus}.${trackingLine}${data.customerNotes ? `\n\n${data.customerNotes}` : ""}\n\nHiFive Supply`,
     });
     notification = email.delivered
       ? "sent"

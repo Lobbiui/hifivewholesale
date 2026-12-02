@@ -47,7 +47,7 @@ export async function GET(_request:Request,context:{params:Promise<{id:string}>}
     db.query("SELECT id,folder,display_name,filename,mime_type,size_bytes,created_at FROM customer_documents WHERE organization_id=$1 ORDER BY folder,created_at DESC",[id]),
     db.query("SELECT id,name,location_type,line1,line2,city,region,postal_code,phone,is_primary,created_at FROM customer_locations WHERE organization_id=$1 ORDER BY is_primary DESC,name",[id]),
     db.query(`SELECT c.id,c.channel,c.subject,c.notes,c.contacted_at,c.created_at,u.display_name AS created_by FROM customer_contact_logs c JOIN users u ON u.id=c.created_by WHERE c.organization_id=$1 ORDER BY c.contacted_at DESC`,[id]),
-    db.query(`SELECT r.id,r.order_number,r.state,r.fulfillment_method,r.purchase_order_number,r.estimated_total_cents,r.pricing_pending,r.submitted_at,
+    db.query(`SELECT r.id,COALESCE(r.invoice_number,r.order_number) AS order_number,r.state,r.fulfillment_method,r.purchase_order_number,r.estimated_total_cents,r.pricing_pending,r.submitted_at,
       r.submitted_at + INTERVAL '30 days' AS invoice_expires_at,
       CURRENT_TIMESTAMP < r.submitted_at + INTERVAL '30 days' AS invoice_available,
       r.payment_status,r.amount_paid_cents,r.amount_refunded_cents,r.payment_provider_reference,

@@ -25,6 +25,7 @@ type VariantRow = {
   sku: string | null;
   upc: string | null;
   units_per_case: number | null;
+  selling_unit: "CASE" | "UNIT";
   wholesale_price_cents: number | null;
   online_sellable: boolean;
   on_hand_units: number;
@@ -54,7 +55,7 @@ export async function GET() {
       [vendor.organizationId],
     ),
     database.query<VariantRow>(
-      `SELECT v.id,v.product_id,v.variant_name,v.sku,v.upc,v.units_per_case,
+      `SELECT v.id,v.product_id,v.variant_name,v.sku,v.upc,v.units_per_case,v.selling_unit,
               v.wholesale_price_cents,v.online_sellable,
               COALESCE(latest.on_hand_units,0)::int AS on_hand_units,
               COALESCE(v.image_urls,'[]'::jsonb) AS image_urls,
@@ -96,6 +97,7 @@ export async function GET() {
         sku: variant.sku ?? "",
         upc: variant.upc ?? "",
         unitsPerCase: variant.units_per_case ?? 1,
+        sellingUnit: variant.selling_unit,
         price: variant.wholesale_price_cents === null ? null : variant.wholesale_price_cents / 100,
         available: variant.online_sellable && variant.on_hand_units > 0,
         imageUrls: safeUrls(variant.image_urls),

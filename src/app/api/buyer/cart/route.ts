@@ -71,6 +71,7 @@ export async function GET() {
         saleEndsAt: variant.saleEndsAt,
         onSale: variant.onSale,
         unitsPerCase: variant.unitsPerCase,
+        sellingUnit: variant.sellingUnit,
         hdcpTaxProfile: variant.hdcpTaxProfile,
         hdcpTaxValue: variant.hdcpTaxValue,
         quantity,
@@ -122,6 +123,7 @@ export async function PUT(request: Request) {
               saleEndsAt: variant.saleEndsAt,
               onSale: variant.onSale,
               unitsPerCase: variant.unitsPerCase,
+              sellingUnit: variant.sellingUnit,
               hdcpTaxProfile: variant.hdcpTaxProfile,
               hdcpTaxValue: variant.hdcpTaxValue,
             }

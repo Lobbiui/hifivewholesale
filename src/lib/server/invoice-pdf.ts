@@ -3,6 +3,7 @@ type InvoiceItem = {
   quantityCases: number;
   casePriceCents: number | null;
   hdcpTaxCents: number;
+  sellingUnit: string;
 };
 
 export type InvoicePdfData = {
@@ -112,8 +113,8 @@ function pageHeader(commands: string[], title: string, subtitle: string) {
 function tableHeader(commands: string[], y: number) {
   commands.push(`0.94 0.92 0.96 rg 42 ${y - 7} 528 23 re f`);
   commands.push(textCommand("ITEM", 50, y, 8, true));
-  commands.push(textCommand("CASES", 367, y, 8, true));
-  commands.push(textCommand("CASE PRICE", 425, y, 8, true));
+  commands.push(textCommand("QUANTITY", 355, y, 8, true));
+  commands.push(textCommand("PRICE", 435, y, 8, true));
   commands.push(textCommand("LINE TOTAL", 502, y, 8, true));
   return y - 28;
 }
@@ -195,7 +196,10 @@ export function generateInvoicePdf(invoice: InvoicePdfData) {
     nameLines.forEach((line, index) => {
       commands.push(textCommand(line, 50, y - index * 12, 9, index === 0));
     });
-    commands.push(textCommand(String(item.quantityCases), 382, y, 9));
+    const unitLabel = item.sellingUnit === "UNIT"
+      ? item.quantityCases === 1 ? "unit" : "units"
+      : item.quantityCases === 1 ? "case" : "cases";
+    commands.push(textCommand(`${item.quantityCases} ${unitLabel}`, 360, y, 9));
     commands.push(textCommand(money(item.casePriceCents), 430, y, 9));
     commands.push(
       textCommand(

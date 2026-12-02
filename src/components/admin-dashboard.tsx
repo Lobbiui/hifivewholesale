@@ -199,7 +199,7 @@ const common: [Tab, string, React.ElementType][] = [
   ["brands", "Brand pipeline", Handshake],
   ["wholesale", "Wholesale pricing", Tag],
   ["markets", "Markets", Globe2],
-  ["reports", "Reports & exports", BarChart3],
+  ["reports", "Sales reporting", BarChart3],
   ["operations", "Operations", Settings],
 ];
 function Pill({

@@ -32,6 +32,7 @@ export function priceRequestedCatalogItems(
             saleEndsAt: variant.saleEndsAt,
             onSale: variant.onSale,
             unitsPerCase: variant.unitsPerCase,
+            sellingUnit: variant.sellingUnit,
             hdcpTaxProfile: variant.hdcpTaxProfile,
             hdcpTaxValue: variant.hdcpTaxValue,
           }

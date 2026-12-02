@@ -7,6 +7,7 @@ import {
 } from "@/lib/server/admin-auth";
 import { getDatabase } from "@/lib/server/database";
 import { hdcpTaxProfiles, type HdcpTaxProfile } from "@/lib/hdcp-tax";
+import { sellingUnits, type SellingUnit } from "@/lib/selling-unit";
 import {
   formatCentralDateTimeInput,
   parseCentralDateTimeInput,
@@ -45,6 +46,7 @@ type VariantRow = {
   upc: string | null;
   variant_name: string;
   units_per_case: number | null;
+  selling_unit: SellingUnit;
   wholesale_price_cents: number | null;
   case_cost_cents: number | null;
   hdcp_tax_profile: HdcpTaxProfile | null;
@@ -99,6 +101,7 @@ const productInput = z.object({
         name: z.string().trim().min(1).max(200),
         upc: z.string().trim().max(120).default(""),
         unitsPerCase: z.number().int().min(1).max(10000),
+        sellingUnit: z.enum(sellingUnits),
         price: z.number().min(0).max(1000000).nullable(),
         cost: z.number().min(0).max(1000000).nullable(),
         hdcpTaxProfile: z.enum(["INHERIT", ...hdcpTaxProfiles]),
@@ -144,7 +147,7 @@ export async function GET() {
         `SELECT p.id,p.name,p.alternate_name,p.product_type,p.brand,p.product_line,p.category,p.description,p.tn_registered_upc,p.case_cost_cents,p.hdcp_tax_profile,p.hdcp_tax_value,p.status,COALESCE(d.strength,'') AS strength,COALESCE(d.flavor,'') AS flavor,COALESCE(d.format,'') AS format,COALESCE(d.image_urls,'[]'::jsonb) AS image_urls,COALESCE(d.coa_urls,'[]'::jsonb) AS coa_urls,COALESCE(d.color,'#39244d') AS color,COALESCE(d.accent,'#b67cff') AS accent FROM products p LEFT JOIN product_catalog_details d ON d.product_id=p.id WHERE p.status <> 'ARCHIVED' ORDER BY p.brand,p.name`,
       ),
       database.query<VariantRow>(
-        `SELECT v.id,v.product_id,v.sku,v.upc,v.variant_name,v.units_per_case,v.wholesale_price_cents,v.case_cost_cents,v.hdcp_tax_profile,v.hdcp_tax_value,v.safety_stock_units,v.online_sellable,COALESCE(latest.on_hand_units,0)::int AS on_hand_units,COALESCE(v.image_urls,'[]'::jsonb) AS image_urls,COALESCE(v.coa_urls,'[]'::jsonb) AS coa_urls,sale.id AS sale_id,sale.sale_price_cents,sale.starts_at AS sale_starts_at,sale.ends_at AS sale_ends_at FROM product_variants v LEFT JOIN LATERAL (SELECT on_hand_units FROM inventory_snapshots s WHERE s.product_variant_id=v.id ORDER BY observed_at DESC LIMIT 1) latest ON TRUE LEFT JOIN LATERAL (SELECT id,sale_price_cents,starts_at,ends_at FROM product_variant_sales s WHERE s.product_variant_id=v.id AND s.canceled_at IS NULL AND s.ends_at>CURRENT_TIMESTAMP ORDER BY s.starts_at LIMIT 1) sale ON TRUE ORDER BY v.created_at`,
+        `SELECT v.id,v.product_id,v.sku,v.upc,v.variant_name,v.units_per_case,v.selling_unit,v.wholesale_price_cents,v.case_cost_cents,v.hdcp_tax_profile,v.hdcp_tax_value,v.safety_stock_units,v.online_sellable,COALESCE(latest.on_hand_units,0)::int AS on_hand_units,COALESCE(v.image_urls,'[]'::jsonb) AS image_urls,COALESCE(v.coa_urls,'[]'::jsonb) AS coa_urls,sale.id AS sale_id,sale.sale_price_cents,sale.starts_at AS sale_starts_at,sale.ends_at AS sale_ends_at FROM product_variants v LEFT JOIN LATERAL (SELECT on_hand_units FROM inventory_snapshots s WHERE s.product_variant_id=v.id ORDER BY observed_at DESC LIMIT 1) latest ON TRUE LEFT JOIN LATERAL (SELECT id,sale_price_cents,starts_at,ends_at FROM product_variant_sales s WHERE s.product_variant_id=v.id AND s.canceled_at IS NULL AND s.ends_at>CURRENT_TIMESTAMP ORDER BY s.starts_at LIMIT 1) sale ON TRUE ORDER BY v.created_at`,
       ),
       database.query<ImportRow>(
         "SELECT id,filename,import_type,row_count,total_units,draft_products,created_at FROM catalog_imports ORDER BY created_at DESC LIMIT 8",
@@ -160,6 +163,7 @@ export async function GET() {
             name: variant.variant_name,
             upc: variant.upc ?? "",
             unitsPerCase: variant.units_per_case ?? 1,
+            sellingUnit: variant.selling_unit,
             price:
               variant.wholesale_price_cents === null
                 ? null
@@ -303,9 +307,9 @@ async function save(request: Request, updating: boolean) {
       if (endsAt <= new Date())
         return `Shopper option ${index + 1} sale must end in the future.`;
       if (variant.price === null)
-        return `Shopper option ${index + 1} needs a regular case price before a sale can be scheduled.`;
+        return `Shopper option ${index + 1} needs a regular selling price before a sale can be scheduled.`;
       if (variant.sale.price >= variant.price)
-        return `Shopper option ${index + 1} sale price must be lower than its regular case price.`;
+        return `Shopper option ${index + 1} sale price must be lower than its regular selling price.`;
       return null;
     })
     .find(Boolean);
@@ -388,12 +392,13 @@ async function save(request: Request, updating: boolean) {
           option.cost === null ? null : Math.round(option.cost * 100);
         if (found)
           await tx.query(
-            "UPDATE product_variants SET variant_name=$2,upc=NULLIF($3,''),units_per_case=$4,wholesale_price_cents=$5,case_cost_cents=$6,hdcp_tax_profile=$7,hdcp_tax_value=$8,safety_stock_units=$9,online_sellable=$10,updated_at=CURRENT_TIMESTAMP WHERE id=$1",
+            "UPDATE product_variants SET variant_name=$2,upc=NULLIF($3,''),units_per_case=$4,selling_unit=$5,wholesale_price_cents=$6,case_cost_cents=$7,hdcp_tax_profile=$8,hdcp_tax_value=$9,safety_stock_units=$10,online_sellable=$11,updated_at=CURRENT_TIMESTAMP WHERE id=$1",
             [
               variantId,
               option.name,
               option.upc,
               option.unitsPerCase,
+              option.sellingUnit,
               priceCents,
               costCents,
               option.hdcpTaxProfile === "INHERIT" ? null : option.hdcpTaxProfile,
@@ -404,13 +409,14 @@ async function save(request: Request, updating: boolean) {
           );
         else
           await tx.query(
-            "INSERT INTO product_variants (id,product_id,variant_name,upc,units_per_case,wholesale_price_cents,case_cost_cents,hdcp_tax_profile,hdcp_tax_value,safety_stock_units,online_sellable) VALUES ($1,$2,$3,NULLIF($4,''),$5,$6,$7,$8,$9,$10,$11)",
+            "INSERT INTO product_variants (id,product_id,variant_name,upc,units_per_case,selling_unit,wholesale_price_cents,case_cost_cents,hdcp_tax_profile,hdcp_tax_value,safety_stock_units,online_sellable) VALUES ($1,$2,$3,NULLIF($4,''),$5,$6,$7,$8,$9,$10,$11,$12)",
             [
               variantId,
               productId,
               option.name,
               option.upc,
               option.unitsPerCase,
+              option.sellingUnit,
               priceCents,
               costCents,
               option.hdcpTaxProfile === "INHERIT" ? null : option.hdcpTaxProfile,

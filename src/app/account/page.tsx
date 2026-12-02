@@ -326,7 +326,7 @@ export default function BuyerAccountPage() {
                           ) : null}
                         </div>
                         <span>
-                          {order.itemCount} cases · {order.method}
+                          {order.itemCount} items · {order.method}
                           <small>
                             Payment: {order.paymentStatus}
                             {order.amountPaid > 0

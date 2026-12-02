@@ -20,6 +20,7 @@ const input = z.object({
 type Invoice = {
   id: string;
   order_number: string;
+  invoice_number: string | null;
   organization_id: string;
   contact_email: string;
   purchase_order_number: string | null;
@@ -56,7 +57,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   }
 
   const found = await database.query<Invoice>(
-    `SELECT id,order_number,organization_id,contact_email,purchase_order_number,
+    `SELECT id,order_number,invoice_number,organization_id,contact_email,purchase_order_number,
             estimated_total_cents,invoice_expires_at,invoice_status,payment_status,commission_rate_bps
        FROM order_requests
       WHERE id=$1 AND buyer_user_id=$2 AND organization_id=$3 AND order_source='MANUAL_INVOICE'`,
@@ -83,13 +84,14 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     );
   }
   let result: AuthorizeNetResult;
+  const displayNumber = invoice.invoice_number ?? invoice.order_number;
   try {
     result = await chargeAuthorizeNet({
       amountCents: invoice.estimated_total_cents,
       dataDescriptor: parsed.data.opaqueData.dataDescriptor,
       dataValue: parsed.data.opaqueData.dataValue,
-      orderNumber: invoice.order_number,
-      description: `HiFive invoice ${invoice.order_number}`,
+      orderNumber: displayNumber,
+      description: `HiFive invoice ${displayNumber}`,
       purchaseOrder: invoice.purchase_order_number ?? "",
       customerId: invoice.organization_id,
       customerEmail: invoice.contact_email,

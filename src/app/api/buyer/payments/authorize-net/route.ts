@@ -6,6 +6,7 @@ import { canProcessAuthorizeNetFor, chargeAuthorizeNet, type AuthorizeNetResult 
 import { getBuyerIdentity } from "@/lib/server/buyer-auth";
 import { getStorefrontProductsByIds } from "@/lib/server/catalog";
 import { getDatabase, type Database } from "@/lib/server/database";
+import { issueInvoiceNumber } from "@/lib/server/invoice-number";
 import { priceRequestedCatalogItems } from "@/lib/server/order-pricing";
 
 export const runtime = "nodejs";
@@ -43,6 +44,7 @@ type SavedAttempt = {
   id: string;
   order_request_id: string;
   order_number: string;
+  invoice_number: string | null;
   status: string;
   amount_cents: number;
   provider_transaction_id: string | null;
@@ -67,7 +69,7 @@ function publicMessage(result: AuthorizeNetResult) {
 
 async function existingAttempt(database: Database, idempotencyKey: string) {
   const result = await database.query<SavedAttempt>(
-    `SELECT p.id,p.order_request_id,r.order_number,p.status,p.amount_cents,
+    `SELECT p.id,p.order_request_id,r.order_number,r.invoice_number,p.status,p.amount_cents,
             p.provider_transaction_id,p.response_message
        FROM payment_transactions p
        JOIN order_requests r ON r.id=p.order_request_id
@@ -123,6 +125,7 @@ export async function POST(request: Request) {
         order: {
           id: duplicate.order_request_id,
           orderNumber: duplicate.order_number,
+          invoiceNumber: duplicate.invoice_number,
           paymentStatus: duplicate.status,
           amount: duplicate.amount_cents / 100,
           transactionId: duplicate.provider_transaction_id,
@@ -187,6 +190,7 @@ export async function POST(request: Request) {
   const orderId = `request_${randomUUID()}`;
   const orderNumber = `HF-${randomBytes(5).toString("hex").toUpperCase()}`;
   const attemptId = `payment_${randomUUID()}`;
+  let issuedInvoiceNumber: string | null = null;
   await database.transaction(async (transaction) => {
     await transaction.query(
       `INSERT INTO order_requests (
@@ -305,15 +309,18 @@ export async function POST(request: Request) {
         : result.status === "HELD"
           ? "PRICING_REVIEW"
           : "DECLINED";
+    if (result.status === "APPROVED")
+      issuedInvoiceNumber = await issueInvoiceNumber(transaction);
     await transaction.query(
       `UPDATE order_requests
           SET state=$2,payment_status=$3,
               amount_paid_cents=CASE WHEN $3='PAID' THEN $4 ELSE 0 END,
               payment_provider_reference=$5,
+              invoice_number=CASE WHEN $3='PAID' THEN COALESCE(invoice_number,$6) ELSE invoice_number END,
               paid_at=CASE WHEN $3='PAID' THEN CURRENT_TIMESTAMP ELSE NULL END,
               updated_at=CURRENT_TIMESTAMP
         WHERE id=$1`,
-      [orderId, orderState, paymentStatus, totalCents, result.transactionId],
+      [orderId, orderState, paymentStatus, totalCents, result.transactionId, issuedInvoiceNumber],
     );
     if (result.status === "APPROVED" || result.status === "HELD") {
       await transaction.query(
@@ -335,6 +342,7 @@ export async function POST(request: Request) {
           subtotalCents: pricing.subtotalCents,
           hdcpTaxCents: pricing.hdcpTaxCents,
           amountCents: totalCents,
+          invoiceNumber: issuedInvoiceNumber,
           transactionId: result.transactionId,
           responseCode: result.responseCode,
         },
@@ -349,6 +357,7 @@ export async function POST(request: Request) {
       order: {
         id: orderId,
         orderNumber,
+        invoiceNumber: issuedInvoiceNumber,
         paymentStatus: result.status,
         amount: totalCents / 100,
         transactionId: result.transactionId,

@@ -1,6 +1,7 @@
 import catalog from "@/lib/catalog.generated.json";
 import type { Product } from "@/lib/data";
 import type { HdcpTaxProfile } from "@/lib/hdcp-tax";
+import type { SellingUnit } from "@/lib/selling-unit";
 import { getDatabase } from "./database";
 
 const fallbackCatalog = catalog as Product[];
@@ -21,6 +22,7 @@ type CatalogRow = {
   sale_starts_at: Date | string | null;
   sale_ends_at: Date | string | null;
   units_per_case: number | null;
+  selling_unit: SellingUnit;
   hdcp_tax_profile: HdcpTaxProfile;
   hdcp_tax_value: number | string;
   color: string;
@@ -44,7 +46,7 @@ const catalogQuery = `
          COALESCE(d.format, 'Standard') AS format, v.id AS variant_id, v.variant_name,
          COALESCE(v.image_urls,'[]'::jsonb) AS variant_image_urls,
          COALESCE(v.coa_urls,'[]'::jsonb) AS variant_coa_urls,
-         v.wholesale_price_cents, v.units_per_case,
+         v.wholesale_price_cents, v.units_per_case, v.selling_unit,
          sale.sale_price_cents, sale.starts_at AS sale_starts_at,
          sale.ends_at AS sale_ends_at,
          COALESCE(v.hdcp_tax_profile, p.hdcp_tax_profile) AS hdcp_tax_profile,
@@ -141,6 +143,7 @@ function toProduct(row: CatalogRow, rows: CatalogRow[]): Product {
     hdcpTaxProfile: priceRow.hdcp_tax_profile,
     hdcpTaxValue: Number(priceRow.hdcp_tax_value),
     unitsPerCase: priceRow.units_per_case ?? 1,
+    sellingUnit: priceRow.selling_unit,
     color: row.color,
     accent: row.accent,
     badge: priceRow.sale_price_cents !== null ? "Sale" : row.badge ?? undefined,
@@ -157,6 +160,7 @@ function toProduct(row: CatalogRow, rows: CatalogRow[]): Product {
         id: variant.variant_id,
         name: variant.variant_name,
         unitsPerCase: variant.units_per_case ?? 1,
+        sellingUnit: variant.selling_unit,
         price:
           effectiveVariantPriceCents !== null && variant.units_per_case
             ? effectiveVariantPriceCents / 100 / variant.units_per_case
