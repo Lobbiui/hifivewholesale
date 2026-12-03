@@ -94,7 +94,22 @@ function FulfillmentEditor({row,reload}:{row:Row;reload:()=>Promise<void>}){
   const [status,setStatus]=useState(text(row.shipping_status)||"PROCESSING");
   const save=async(event:FormEvent<HTMLFormElement>)=>{
     event.preventDefault();setSaving(true);setNotice("");const form=new FormData(event.currentTarget);
-    const response=await fetch("/api/admin/fulfillments",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({orderId:row.id,method,status,trackingNumber:form.get("trackingNumber"),serviceLevel:form.get("serviceLevel"),packageCount:Number(form.get("packageCount")),shippingCost:form.get("shippingCost")===""?null:Number(form.get("shippingCost")),estimatedDeliveryDate:form.get("estimatedDeliveryDate"),driverNotes:form.get("driverNotes"),customerNotes:form.get("customerNotes")})});
+    const response = await fetch("/api/admin/fulfillments", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        orderId: row.id,
+        method,
+        status,
+        trackingNumber: text(form.get("trackingNumber")),
+        serviceLevel: form.get("serviceLevel"),
+        packageCount: Number(form.get("packageCount")),
+        shippingCost: form.get("shippingCost") === "" ? null : Number(form.get("shippingCost")),
+        estimatedDeliveryDate: form.get("estimatedDeliveryDate"),
+        driverNotes: form.get("driverNotes"),
+        customerNotes: form.get("customerNotes"),
+      }),
+    });
     const result=await response.json() as {message?:string;notification?:string};setSaving(false);
     if(!response.ok){setNotice(result.message||"Fulfillment could not be saved.");return}
     setNotice(result.notification==="sent"?"Saved and customer email sent.":result.notification==="configuration_required"?"Saved. Connect the email service before customer notifications can be delivered.":result.notification==="delivery_failed"?"Saved, but the customer email could not be delivered. Check Operations for details.":"Fulfillment saved.");await reload();
