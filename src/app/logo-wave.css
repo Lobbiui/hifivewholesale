@@ -84,7 +84,7 @@
 .license-upload small,
 .territory-note {
   color: #665d70;
-  font-size: 0.78rem;
+  font-size: var(--text-small);
   line-height: 1.45;
 }
 
