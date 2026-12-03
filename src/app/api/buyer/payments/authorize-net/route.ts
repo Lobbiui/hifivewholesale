@@ -8,6 +8,7 @@ import { getStorefrontProductsByIds } from "@/lib/server/catalog";
 import { getDatabase, type Database } from "@/lib/server/database";
 import { issueInvoiceNumber } from "@/lib/server/invoice-number";
 import { priceRequestedCatalogItems } from "@/lib/server/order-pricing";
+import { pickupAuthorizationError } from "@/lib/pickup-policy";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -104,6 +105,15 @@ export async function POST(request: Request) {
     return NextResponse.json(
       { ok: false, message: "Review the checkout information and try again." },
       { status: 422 },
+    );
+  const pickupError = pickupAuthorizationError(parsed.data.method, buyer.pickupAllowed);
+  if (pickupError)
+    return NextResponse.json(
+      {
+        ok: false,
+        message: pickupError,
+      },
+      { status: 403 },
     );
   if (parsed.data.method === "delivery")
     return NextResponse.json(
