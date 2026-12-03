@@ -23,6 +23,7 @@ type BuyerIdentity = {
   company: string;
   displayName: string;
   email: string;
+  pickupAllowed: boolean;
 };
 
 type PaymentConfig = {
@@ -62,7 +63,7 @@ export default function CheckoutPage() {
     notice,
   } = useCart();
   const { copy } = useLanguage();
-  const [method, setMethod] = useState<"pickup" | "delivery">("pickup");
+  const [method, setMethod] = useState<"pickup" | "delivery">("delivery");
   const [buyer, setBuyer] = useState<BuyerIdentity | null>(null);
   const [email, setEmail] = useState("");
   const [purchaseOrder, setPurchaseOrder] = useState("");
@@ -367,7 +368,7 @@ export default function CheckoutPage() {
           <span className="eyebrow">{copy.checkout.fulfillment}</span>
           <h2>{copy.checkout.question}</h2>
           <div className="method-grid">
-            <button
+            {buyer?.pickupAllowed ? <button
               type="button"
               className={method === "pickup" ? "selected" : ""}
               onClick={() => setMethod("pickup")}
@@ -376,7 +377,7 @@ export default function CheckoutPage() {
               <strong>{copy.checkout.pickup}</strong>
               <small>{copy.checkout.pickupTime}</small>
               {method === "pickup" && <Check />}
-            </button>
+            </button> : null}
             <button
               type="button"
               className={method === "delivery" ? "selected" : ""}
@@ -388,6 +389,15 @@ export default function CheckoutPage() {
               {method === "delivery" && <Check />}
             </button>
           </div>
+          {buyer && !buyer.pickupAllowed ? (
+            <div className="checkout-delivery-quote" role="status">
+              <ShieldCheck />
+              <div>
+                <strong>Pickup requires account approval</strong>
+                <span>Delivery is required for this account. Contact HiFive if warehouse pickup should be enabled.</span>
+              </div>
+            </div>
+          ) : null}
           {method === "delivery" && (
             <div className="checkout-delivery-quote" role="status">
               <Truck />

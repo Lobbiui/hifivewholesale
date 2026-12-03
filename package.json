@@ -26,6 +26,7 @@
     "delivery:check": "tsx scripts/delivery-quote-smoke.ts",
     "origin:check": "tsx scripts/public-origin-smoke.ts",
     "account:check": "node scripts/account-application-smoke.mjs && tsx scripts/customer-account-input-smoke.ts",
+    "pickup:check": "tsx scripts/pickup-authorization-smoke.ts",
     "catalog:import": "tsx scripts/catalog-import.ts",
     "remotion": "remotion studio src/remotion/index.ts --no-open"
   },
