@@ -19,7 +19,7 @@ const fulfillmentSchema = z.object({
     "DELIVERED",
     "DELIVERY_EXCEPTION",
   ]),
-  trackingNumber: z.string().trim().max(100).default(""),
+  trackingNumber: z.string().trim().max(100).nullish(),
   serviceLevel: z.string().trim().max(100).default(""),
   packageCount: z.number().int().min(1).max(999).default(1),
   shippingCost: z.number().min(0).max(1_000_000).nullable().default(null),
@@ -50,7 +50,9 @@ export async function POST(request: Request) {
     );
 
   const data = parsed.data;
-  const trackingNumber = data.trackingNumber.replace(/\s+/g, "").toUpperCase();
+  const trackingNumber = data.method === "UPS"
+    ? (data.trackingNumber ?? "").replace(/\s+/g, "").toUpperCase()
+    : "";
   if (
     data.method === "UPS" &&
     ["SHIPPED", "OUT_FOR_DELIVERY", "DELIVERED"].includes(data.status) &&
