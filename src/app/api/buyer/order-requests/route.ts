@@ -6,7 +6,8 @@ import { getBuyerIdentity } from "@/lib/server/buyer-auth";
 import { getDatabase } from "@/lib/server/database";
 import { getStorefrontProductsByIds } from "@/lib/server/catalog";
 import { priceRequestedCatalogItems } from "@/lib/server/order-pricing";
-import { pickupAuthorizationError } from "@/lib/pickup-policy";
+import { buyerFulfillmentMethods, pickupAuthorizationError } from "@/lib/pickup-policy";
+import { shippingAddressSchema } from "@/lib/order-shipping-address";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -25,7 +26,8 @@ const submitSchema = z
       )
       .min(1)
       .max(100),
-    method: z.enum(["pickup", "delivery"]),
+    method: z.enum(buyerFulfillmentMethods),
+    shippingAddress: z.unknown().optional(),
     contactEmail: z.string().trim().toLowerCase().email().max(254),
     purchaseOrder: z.string().trim().max(120),
     idempotencyKey: z.string().uuid(),
@@ -120,6 +122,14 @@ export async function POST(request: Request) {
       },
       { status: 403 },
     );
+  const shippingAddress = parsed.data.method === "ship"
+    ? shippingAddressSchema.safeParse(parsed.data.shippingAddress)
+    : null;
+  if (shippingAddress && !shippingAddress.success)
+    return NextResponse.json(
+      { ok: false, message: "Enter a Tennessee shipping address with a street, city, and valid ZIP code." },
+      { status: 422 },
+    );
 
   const products = await getStorefrontProductsByIds(
     parsed.data.items.map((item) => item.id),
@@ -133,6 +143,11 @@ export async function POST(request: Request) {
         message:
           "A selected product or flavor is no longer available. Review the cart and choose another option.",
       },
+      { status: 422 },
+    );
+  if (parsed.data.method === "ship" && pricing.pricingPending)
+    return NextResponse.json(
+      { ok: false, message: "An item still needs account pricing. Contact HiFive for pricing and a shipping quote." },
       { status: 422 },
     );
   if (
@@ -153,8 +168,8 @@ export async function POST(request: Request) {
   const database = await getDatabase();
   const saved = await database.transaction(async (transaction) => {
     const duplicate = await transaction.query<OrderRequestRow>(
-      "SELECT id, order_number, state, fulfillment_method, estimated_total_cents, pricing_pending, submitted_at FROM order_requests WHERE idempotency_key = $1",
-      [parsed.data.idempotencyKey],
+      "SELECT id, order_number, state, fulfillment_method, estimated_total_cents, pricing_pending, submitted_at FROM order_requests WHERE idempotency_key = $1 AND buyer_user_id = $2",
+      [parsed.data.idempotencyKey, buyer.id],
     );
     if (duplicate.rows[0]) return duplicate.rows[0];
 
@@ -166,8 +181,8 @@ export async function POST(request: Request) {
       `INSERT INTO order_requests (
          id, order_number, organization_id, buyer_user_id, fulfillment_method, contact_email,
          purchase_order_number, subtotal_cents, hdcp_tax_cents,
-         estimated_total_cents, pricing_pending, idempotency_key
-       ) VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8, $9, $10, $11, $12)
+         estimated_total_cents, pricing_pending, idempotency_key, shipping_address_json
+       ) VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8, $9, $10, $11, $12, $13)
        ON CONFLICT (idempotency_key) DO NOTHING
        RETURNING id, order_number, state, fulfillment_method, estimated_total_cents, pricing_pending, submitted_at`,
       [
@@ -183,16 +198,15 @@ export async function POST(request: Request) {
         estimatedTotalCents,
         pricingPending,
         parsed.data.idempotencyKey,
+        shippingAddress?.data ?? null,
       ],
     );
     if (!inserted.rows[0]) {
       const concurrent = await transaction.query<OrderRequestRow>(
-        "SELECT id, order_number, state, fulfillment_method, estimated_total_cents, pricing_pending, submitted_at FROM order_requests WHERE idempotency_key = $1",
-        [parsed.data.idempotencyKey],
+        "SELECT id, order_number, state, fulfillment_method, estimated_total_cents, pricing_pending, submitted_at FROM order_requests WHERE idempotency_key = $1 AND buyer_user_id = $2",
+        [parsed.data.idempotencyKey, buyer.id],
       );
-      if (!concurrent.rows[0])
-        throw new Error("Idempotent order lookup failed.");
-      return concurrent.rows[0];
+      return concurrent.rows[0] ?? null;
     }
     for (const item of requested) {
       await transaction.query(
@@ -232,6 +246,11 @@ export async function POST(request: Request) {
     }
     return inserted.rows[0];
   });
+  if (!saved)
+    return NextResponse.json(
+      { ok: false, message: "This order could not be saved. Reload checkout and try again." },
+      { status: 409 },
+    );
   return NextResponse.json(
     { ok: true, order: serializeOrder(saved) },
     { status: 201 },
@@ -247,6 +266,11 @@ function serializeOrder(row: OrderRequestRow) {
       .toLowerCase()
       .replace(/^./, (value) => value.toUpperCase()),
     method: row.fulfillment_method.toLowerCase(),
+    shippingQuotePending:
+      row.fulfillment_method === "SHIP" &&
+      (row.order_source ?? "BUYER_CHECKOUT") === "BUYER_CHECKOUT" &&
+      (row.payment_status ?? "UNPAID") === "UNPAID" &&
+      !["CONVERTED", "DECLINED"].includes(row.state),
     estimatedTotal:
       row.estimated_total_cents === null
         ? null

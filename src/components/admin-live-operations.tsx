@@ -3,6 +3,8 @@ import { FormEvent,useCallback,useEffect,useState } from "react";
 import { ChevronDown,Download,ExternalLink,Gift,Globe2,Mail,PackageCheck,Plus,Tag,Trash2,Truck,Upload } from "lucide-react";
 import { AdminCustomerAccounts } from "@/components/admin-customer-accounts";
 import { AdminSalesReports } from "@/components/admin-sales-reports";
+import { canIssueDeliveryInvoice, requiresFulfillmentQuote } from "@/lib/delivery-quote";
+import { shippingAddressLines, type ShippingAddress } from "@/lib/order-shipping-address";
 type Row=Record<string,unknown>;type Data={orders:Row[];customers:Row[];brands:Row[];loyalty:Row|null;promotions:Row[];blogs:Row[];distributors:Row[];tiers:Row[];markets:Row[];emails:Row[];contacts:Row[]};
 const empty:Data={orders:[],customers:[],brands:[],loyalty:null,promotions:[],blogs:[],distributors:[],tiers:[],markets:[],emails:[],contacts:[]};
 function useOperations(){const [data,setData]=useState<Data>(empty),[message,setMessage]=useState("Loading…");const load=useCallback(async()=>{const response=await fetch("/api/admin/operations",{cache:"no-store"});const result=await response.json() as Data;if(!response.ok)throw new Error();setData(result);setMessage("")},[]);useEffect(()=>{const initial=window.setTimeout(()=>void load().catch(()=>setMessage("Operational records could not be loaded.")),0);return()=>window.clearTimeout(initial)},[load]);const mutate=async(payload:Row)=>{const response=await fetch("/api/admin/operations",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});if(!response.ok){setMessage("The change could not be saved.");return false}setMessage("Saved.");await load();return true};return{data,message,mutate,load}}
@@ -59,31 +61,66 @@ function PaymentManager({row,reload}:{row:Row;reload:()=>Promise<void>}){
 function DeliveryInvoiceIssuer({row,reload}:{row:Row;reload:()=>Promise<void>}){
   const [notice,setNotice]=useState("");
   const [busy,setBusy]=useState(false);
-  if(text(row.fulfillment_method)!=="DELIVERY")return null;
-  const issued=text(row.order_source)==="MANUAL_INVOICE";
-  const eligible=!issued&&text(row.payment_status||"UNPAID")==="UNPAID"&&!['CONVERTED','DECLINED'].includes(text(row.state));
-  if(!eligible&&!issued)return null;
-  const submit=async(event:FormEvent<HTMLFormElement>)=>{
+  const fulfillmentMethod = text(row.fulfillment_method);
+  if (!requiresFulfillmentQuote(fulfillmentMethod)) return null;
+  const shipping = fulfillmentMethod === "SHIP";
+  const chargeLabel = shipping ? "shipping" : "delivery";
+  const address = row.shipping_address_json as ShippingAddress | null | undefined;
+  const issued = text(row.order_source) === "MANUAL_INVOICE";
+  const eligible = canIssueDeliveryInvoice({
+    fulfillmentMethod,
+    orderSource: text(row.order_source),
+    paymentStatus: text(row.payment_status),
+    state: text(row.state),
+  });
+  if (!eligible && !issued && !address) return null;
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if(!window.confirm(`Issue the final delivery invoice for ${text(row.order_number)}? The buyer will be notified and can pay it from their account.`))return;
-    const form=new FormData(event.currentTarget),shippingCents=Math.round(Number(form.get("deliveryCharge"))*100);
-    if(!Number.isFinite(shippingCents)||shippingCents<0){setNotice("Enter a valid delivery charge.");return}
-    setBusy(true);setNotice("");
-    const response=await fetch("/api/admin/delivery-invoices",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({orderId:row.id,shippingCents,notes:form.get("invoiceNotes")})});
-    const result=await response.json() as {message?:string;invoice?:{orderNumber:string;totalCents:number}};
-    setBusy(false);
-    if(!response.ok){setNotice(result.message||"The delivery invoice could not be issued.");return}
-    setNotice(`Invoice ${result.invoice?.orderNumber??text(row.order_number)} issued for ${money(result.invoice?.totalCents??0)}. The buyer has been notified.`);
-    await reload();
+    const form = new FormData(event.currentTarget);
+    const shippingCents = Math.round(Number(form.get("fulfillmentCharge")) * 100);
+    if (!Number.isFinite(shippingCents) || shippingCents < 0) {
+      setNotice(`Enter a valid ${chargeLabel} charge.`);
+      return;
+    }
+    if (!window.confirm(`Issue the final ${chargeLabel} invoice for ${text(row.order_number)}? The buyer can pay it from their account.`)) return;
+    setBusy(true);
+    setNotice("");
+    try {
+      const response = await fetch("/api/admin/delivery-invoices", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderId: row.id, shippingCents, notes: form.get("invoiceNotes") }),
+      });
+      const result = await response.json() as { message?: string; emailSent?: boolean; invoice?: { orderNumber: string; totalCents: number } };
+      if (!response.ok || !result.invoice) {
+        setNotice(result.message || `The ${chargeLabel} invoice could not be issued.`);
+        return;
+      }
+      const emailNotice = result.emailSent ? "Buyer email sent." : "Buyer email could not be sent. The invoice is available in their account.";
+      setNotice(`Invoice ${result.invoice.orderNumber} issued for ${money(result.invoice.totalCents)}. ${emailNotice}`);
+      await reload();
+    } catch {
+      setNotice("Refresh the order to confirm whether the invoice was issued.");
+    } finally {
+      setBusy(false);
+    }
   };
   return <section className="delivery-invoice-issuer">
-    <div><span className="eyebrow">Delivery quote & payment</span><h3>{issued?"FINAL INVOICE ISSUED":"ADD DELIVERY, THEN INVOICE."}</h3><p>{issued?`The buyer can review and pay this ${money(row.estimated_total_cents)} invoice from their account. The invoice includes ${money(row.shipping_cents)} for delivery.`:"Confirm the delivery cost before charging the buyer. Issuing the invoice adds the delivery charge, emails the buyer, and opens secure payment in their account."}</p></div>
-    {notice?<div className="gate-message">{notice}</div>:null}
-    {!issued?<form className="delivery-invoice-form" onSubmit={submit}>
-      <label>Customer delivery charge ($)<input name="deliveryCharge" type="number" min="0" step="0.01" required placeholder="0.00"/></label>
-      <label>Invoice note <small>(optional)</small><textarea name="invoiceNotes" maxLength={4000} placeholder="Delivery route, timing, or customer-facing terms"/></label>
-      <button className="admin-button primary" disabled={busy}><Truck/>{busy?"Issuing…":"Issue final invoice"}</button>
-    </form>:null}
+    <div>
+      <span className="eyebrow">{shipping ? "Shipping quote & payment" : "Delivery quote & payment"}</span>
+      <h3>{issued ? "Final invoice issued" : eligible ? `Confirm ${chargeLabel} cost` : "Shipping request"}</h3>
+      {issued && <p>Invoice total is {money(row.estimated_total_cents)}, including {money(row.shipping_cents)} for {chargeLabel}.</p>}
+      {shipping && address && (
+        <p><strong>Ship to</strong>{shippingAddressLines(address).map((line, index) => <span key={index}><br />{line}</span>)}</p>
+      )}
+    </div>
+    {notice && <div className="gate-message" role="status">{notice}</div>}
+    {eligible && <form className="delivery-invoice-form" onSubmit={submit}>
+      <label>Customer {chargeLabel} charge ($)<input name="fulfillmentCharge" type="number" min="0" max="100000" step="0.01" required placeholder="0.00" /></label>
+      <label>Invoice note <small>(optional)</small><textarea name="invoiceNotes" maxLength={4000} placeholder="Timing or customer-facing terms" /></label>
+      <button className="admin-button primary" disabled={busy}><Truck />{busy ? "Issuing…" : "Issue final invoice"}</button>
+    </form>}
   </section>
 }
 
