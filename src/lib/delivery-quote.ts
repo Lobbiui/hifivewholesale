@@ -5,9 +5,13 @@ export type DeliveryInvoiceCandidate = {
   state: string;
 };
 
+export function requiresFulfillmentQuote(method: string) {
+  return method === "DELIVERY" || method === "SHIP";
+}
+
 export function canIssueDeliveryInvoice(order: DeliveryInvoiceCandidate) {
   return (
-    order.fulfillmentMethod === "DELIVERY" &&
+    requiresFulfillmentQuote(order.fulfillmentMethod) &&
     order.orderSource === "BUYER_CHECKOUT" &&
     order.paymentStatus === "UNPAID" &&
     !["CONVERTED", "DECLINED"].includes(order.state)

@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   MapPin,
   Minus,
+  Package,
   PackageCheck,
   Plus,
   ShieldCheck,
@@ -17,6 +18,7 @@ import {
 import { useCart } from "@/components/cart-provider";
 import { sellingUnitLabel } from "@/lib/selling-unit";
 import { useLanguage } from "@/components/language-provider";
+import type { BuyerFulfillmentMethod } from "@/lib/pickup-policy";
 
 type BuyerIdentity = {
   applicationId: string | null;
@@ -63,7 +65,7 @@ export default function CheckoutPage() {
     notice,
   } = useCart();
   const { copy } = useLanguage();
-  const [method, setMethod] = useState<"pickup" | "delivery">("delivery");
+  const [method, setMethod] = useState<BuyerFulfillmentMethod>("delivery");
   const [buyer, setBuyer] = useState<BuyerIdentity | null>(null);
   const [email, setEmail] = useState("");
   const [purchaseOrder, setPurchaseOrder] = useState("");
@@ -73,6 +75,9 @@ export default function CheckoutPage() {
   const [submitting, setSubmitting] = useState(false);
   const [paymentConfig, setPaymentConfig] = useState<PaymentConfig | null>(null);
   const paymentAttemptKey = useRef("");
+  const orderAttempt = useRef<{ details: string; key: string } | null>(null);
+  const quoteRequired = method !== "pickup";
+  const chargeLabel = method === "ship" ? "Shipping" : "Delivery";
 
   useEffect(() => {
     let active = true;
@@ -122,24 +127,31 @@ export default function CheckoutPage() {
     if (!items.length)
       return setMessage("Add at least one product before submitting your order.");
     const form = new FormData(event.currentTarget);
+    const orderDetails = {
+      items: items.map(({ id, variantId, quantity }) => ({ id, variantId, quantity })),
+      method,
+      contactEmail: String(form.get("email") || approvedBuyer.email),
+      purchaseOrder: String(form.get("purchaseOrder") || ""),
+      expectedTotalCents: pricingPending ? null : Math.round(total * 100),
+      shippingAddress: method === "ship" ? {
+        line1: String(form.get("shippingLine1") ?? ""),
+        line2: String(form.get("shippingLine2") ?? ""),
+        city: String(form.get("shippingCity") ?? ""),
+        region: "TN",
+        postalCode: String(form.get("shippingPostalCode") ?? ""),
+      } : undefined,
+    };
+    const details = JSON.stringify(orderDetails);
+    if (orderAttempt.current?.details !== details) {
+      orderAttempt.current = { details, key: crypto.randomUUID() };
+    }
     setSubmitting(true);
     setMessage("");
     try {
       const response = await fetch("/api/buyer/order-requests", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          items: items.map(({ id, variantId, quantity }) => ({
-            id,
-            variantId,
-            quantity,
-          })),
-          method,
-          contactEmail: String(form.get("email") || approvedBuyer.email),
-          purchaseOrder: String(form.get("purchaseOrder") || ""),
-          idempotencyKey: crypto.randomUUID(),
-          expectedTotalCents: pricingPending ? null : Math.round(total * 100),
-        }),
+        body: JSON.stringify({ ...orderDetails, idempotencyKey: orderAttempt.current.key }),
       });
       const result = (await response.json()) as {
         message?: string;
@@ -162,7 +174,7 @@ export default function CheckoutPage() {
   const processHostedPayment = useCallback(
     async (opaqueData: { dataDescriptor: string; dataValue: string }) => {
       const approvedBuyer = buyer;
-      if (!approvedBuyer || !items.length || pricingPending || !email) {
+      if (method !== "pickup" || !approvedBuyer || !items.length || pricingPending || !email) {
         setMessage("Complete the checkout details before opening payment.");
         return;
       }
@@ -232,7 +244,7 @@ export default function CheckoutPage() {
   }, [processHostedPayment]);
 
   useEffect(() => {
-    if (!paymentConfig?.enabled || !paymentConfig.scriptUrl) return;
+    if (method !== "pickup" || pricingPending || !paymentConfig?.enabled || !paymentConfig.scriptUrl) return;
     const previous = document.getElementById("authorize-net-accept-ui");
     previous?.remove();
     const script = document.createElement("script");
@@ -243,7 +255,7 @@ export default function CheckoutPage() {
       setMessage("The secure Authorize.net card form could not be loaded.");
     document.body.appendChild(script);
     return () => script.remove();
-  }, [paymentConfig]);
+  }, [method, paymentConfig, pricingPending]);
 
   if (submittedOrder)
     return (
@@ -258,8 +270,8 @@ export default function CheckoutPage() {
           </h1>
           <p>
             <strong>{submittedOrder}</strong> has been sent for wholesale
-            review. {method === "delivery"
-              ? "HiFive will confirm the delivery charge and issue the final invoice in your buyer account before payment."
+            review. {quoteRequired
+              ? `HiFive will confirm the ${chargeLabel.toLowerCase()} charge and issue the final invoice in your buyer account before payment.`
               : submittedPayment === "APPROVED"
               ? "Payment was approved and the order is confirmed."
               : submittedPayment === "HELD"
@@ -371,6 +383,8 @@ export default function CheckoutPage() {
             {buyer?.pickupAllowed ? <button
               type="button"
               className={method === "pickup" ? "selected" : ""}
+              aria-pressed={method === "pickup"}
+              disabled={submitting}
               onClick={() => setMethod("pickup")}
             >
               <MapPin />
@@ -381,6 +395,8 @@ export default function CheckoutPage() {
             <button
               type="button"
               className={method === "delivery" ? "selected" : ""}
+              aria-pressed={method === "delivery"}
+              disabled={submitting}
               onClick={() => setMethod("delivery")}
             >
               <Truck />
@@ -388,24 +404,36 @@ export default function CheckoutPage() {
               <small>Quoted before payment</small>
               {method === "delivery" && <Check />}
             </button>
+            <button
+              type="button"
+              className={method === "ship" ? "selected" : ""}
+              aria-pressed={method === "ship"}
+              disabled={submitting}
+              onClick={() => setMethod("ship")}
+            >
+              <Package />
+              <strong>Ship</strong>
+              <small>Quoted before payment</small>
+              {method === "ship" && <Check />}
+            </button>
           </div>
           {buyer && !buyer.pickupAllowed ? (
             <div className="checkout-delivery-quote" role="status">
               <ShieldCheck />
               <div>
                 <strong>Pickup requires account approval</strong>
-                <span>Delivery is required for this account. Contact HiFive if warehouse pickup should be enabled.</span>
+                <span>Contact HiFive if warehouse pickup should be enabled for this account.</span>
               </div>
             </div>
           ) : null}
-          {method === "delivery" && (
+          {quoteRequired && (
             <div className="checkout-delivery-quote" role="status">
               <Truck />
               <div>
-                <strong>Delivery is quoted before payment</strong>
+                <strong>{chargeLabel} is quoted before payment</strong>
                 <span>
-                  Submit this order without payment. HiFive will confirm the
-                  delivery cost and issue a final invoice in your buyer account.
+                  HiFive will confirm the {chargeLabel.toLowerCase()} cost and
+                  issue a final invoice in your buyer account.
                 </span>
               </div>
             </div>
@@ -417,6 +445,29 @@ export default function CheckoutPage() {
               <strong>{buyer?.company || "Verifying account…"}</strong>
             </div>
           </div>
+          <fieldset className="checkout-ship-address" hidden={method !== "ship"} disabled={method !== "ship"}>
+            <legend>Shipping address</legend>
+            <label>
+              Street address
+              <input name="shippingLine1" autoComplete="shipping address-line1" maxLength={100} required />
+            </label>
+            <label>
+              Suite or unit (optional)
+              <input name="shippingLine2" autoComplete="shipping address-line2" maxLength={100} />
+            </label>
+            <label>
+              City
+              <input name="shippingCity" autoComplete="shipping address-level2" maxLength={100} required />
+            </label>
+            <label>
+              State
+              <input name="shippingRegion" value="TN" readOnly />
+            </label>
+            <label>
+              ZIP code
+              <input name="shippingPostalCode" autoComplete="shipping postal-code" pattern={"[0-9]{5}(-[0-9]{4})?"} maxLength={10} required />
+            </label>
+          </fieldset>
           <label>
             {copy.checkout.email}
             <input
@@ -446,9 +497,9 @@ export default function CheckoutPage() {
             <span>TN HDCP tax</span>
             <strong>{pricingPending ? "Pending" : `$${hdcpTax.toFixed(2)}`}</strong>
           </div>
-          {method === "delivery" && (
+          {quoteRequired && (
             <div className="total-row checkout-delivery-pending-row">
-              <span>Delivery charge</span>
+              <span>{chargeLabel} charge</span>
               <strong>Quoted next</strong>
             </div>
           )}
@@ -456,8 +507,8 @@ export default function CheckoutPage() {
             <span>
               {pricingPending
                 ? copy.checkout.total
-                : method === "delivery"
-                  ? "Current total before delivery"
+                : quoteRequired
+                  ? `Current total before ${chargeLabel.toLowerCase()}`
                   : "Order total"}
             </span>
             <strong>
@@ -471,11 +522,11 @@ export default function CheckoutPage() {
               {message}
             </div>
           )}
-          {paymentConfig === null ? (
+          {!quoteRequired && paymentConfig === null ? (
             <button className="button primary full" type="button" disabled>
               Loading secure checkout…
             </button>
-          ) : paymentConfig.enabled && !pricingPending && method === "pickup" ? (
+          ) : paymentConfig?.enabled && !pricingPending && method === "pickup" ? (
             <button
               type="button"
               className="button primary full AcceptUI"
@@ -503,14 +554,16 @@ export default function CheckoutPage() {
             >
               {submitting
                 ? "Submitting…"
-                : method === "delivery"
-                  ? "Submit delivery order for quote"
-                  : copy.checkout.submit}
+                : method === "ship"
+                  ? "Submit order for shipping quote"
+                  : method === "delivery"
+                    ? "Submit delivery order for quote"
+                    : copy.checkout.submit}
             </button>
           )}
           <small className="integration-note">
-            {method === "delivery"
-              ? "No card is charged now. The final invoice will include the confirmed delivery charge and can be paid from your buyer account."
+            {quoteRequired
+              ? "Payment is collected after HiFive issues the final invoice."
               : paymentConfig?.enabled && !pricingPending
               ? "Card details are collected securely by Authorize.net and are never stored by HiFive. The final amount is recalculated by the server before charging."
               : "Approval is re-validated when the order is submitted. Account pricing is confirmed before payment."}

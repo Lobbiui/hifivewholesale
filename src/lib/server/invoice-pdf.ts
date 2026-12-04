@@ -29,6 +29,7 @@ export type InvoicePdfData = {
   cardFeeRateBps: number;
   paymentTerms: string;
   address: string[];
+  shippingAddress?: string[];
   items: InvoiceItem[];
 };
 
@@ -185,7 +186,16 @@ export function generateInvoicePdf(invoice: InvoicePdfData) {
     commands.push(textCommand(value, 478, y, 9, true));
   });
 
-  let y = tableHeader(commands, 510);
+  let tableTop = 510;
+  if (invoice.shippingAddress?.length) {
+    commands.push(textCommand("SHIP TO", 42, 558, 8, true, "0.45 0.22 0.70"));
+    const lines = invoice.shippingAddress.flatMap((line) => wrap(line, 36));
+    lines.forEach((line, index) => {
+      commands.push(textCommand(line, 42, 545 - index * 11, 9));
+    });
+    tableTop = Math.min(tableTop, 534 - lines.length * 11);
+  }
+  let y = tableHeader(commands, tableTop);
   for (const item of invoice.items) {
     const nameLines = wrap(
       `${item.name}${item.hdcpTaxCents > 0 ? ` | TN HDCP tax ${money(item.hdcpTaxCents)}` : ""}`,

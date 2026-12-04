@@ -1,6 +1,7 @@
 import "server-only";
 import type { Database } from "./database";
 import { generateInvoicePdf } from "./invoice-pdf";
+import { shippingAddressLines, type ShippingAddress } from "@/lib/order-shipping-address";
 
 type InvoiceOrder = {
   order_number: string; invoice_number: string | null; submitted_at: Date | string; invoice_expires_at: Date | string | null;
@@ -11,6 +12,7 @@ type InvoiceOrder = {
   payment_due_at: Date | string | null; payment_terms: string; card_fee_rate_bps: number; card_fee_paid_cents: number;
   company_name: string; contact_name: string | null; line1: string | null; line2: string | null;
   city: string | null; region: string | null; postal_code: string | null;
+  shipping_address_json: ShippingAddress | null;
 };
 
 export async function createOrderInvoice(database: Database, orderId: string) {
@@ -23,7 +25,7 @@ export async function createOrderInvoice(database: Database, orderId: string) {
               r.amount_refunded_cents,r.payment_provider_reference,r.payment_due_at,r.payment_terms,
               r.card_fee_rate_bps,r.card_fee_paid_cents,o.display_name AS company_name,
               owner.display_name AS contact_name,location.line1,location.line2,location.city,
-              location.region,location.postal_code
+              location.region,location.postal_code,r.shipping_address_json
          FROM order_requests r JOIN organizations o ON o.id=r.organization_id
          LEFT JOIN LATERAL (SELECT u.display_name FROM organization_memberships m
            JOIN users u ON u.id=m.user_id AND u.system_role='BUYER' WHERE m.organization_id=o.id
@@ -61,6 +63,9 @@ export async function createOrderInvoice(database: Database, orderId: string) {
     hdcpTaxCents: order.hdcp_tax_cents, salesTaxCents: order.sales_tax_cents,
     shippingCents: order.shipping_cents, amountPaidCents: order.amount_paid_cents,
     amountRefundedCents: order.amount_refunded_cents, address,
+    shippingAddress: order.fulfillment_method === "SHIP" && order.shipping_address_json
+      ? shippingAddressLines(order.shipping_address_json)
+      : undefined,
     items: items.rows.map((item) => ({ name: item.product_name_snapshot,
       quantityCases: item.quantity_cases, casePriceCents: item.case_price_cents,
       hdcpTaxCents: item.hdcp_tax_cents, sellingUnit: item.selling_unit })),

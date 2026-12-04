@@ -8,7 +8,7 @@ import { getStorefrontProductsByIds } from "@/lib/server/catalog";
 import { getDatabase, type Database } from "@/lib/server/database";
 import { issueInvoiceNumber } from "@/lib/server/invoice-number";
 import { priceRequestedCatalogItems } from "@/lib/server/order-pricing";
-import { pickupAuthorizationError } from "@/lib/pickup-policy";
+import { buyerFulfillmentMethods, pickupAuthorizationError } from "@/lib/pickup-policy";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -27,7 +27,7 @@ const paymentSchema = z
       )
       .min(1)
       .max(100),
-    method: z.enum(["pickup", "delivery"]),
+    method: z.enum(buyerFulfillmentMethods),
     contactEmail: z.string().trim().toLowerCase().email().max(254),
     purchaseOrder: z.string().trim().max(120),
     idempotencyKey: z.string().uuid(),
@@ -115,12 +115,13 @@ export async function POST(request: Request) {
       },
       { status: 403 },
     );
-  if (parsed.data.method === "delivery")
+  if (parsed.data.method !== "pickup")
     return NextResponse.json(
       {
         ok: false,
-        message:
-          "Delivery orders must be quoted before payment. Submit the delivery order and wait for the final invoice in your buyer account.",
+        message: parsed.data.method === "ship"
+          ? "Shipping orders must be quoted before payment. Submit the order and wait for the final invoice in your buyer account."
+          : "Delivery orders must be quoted before payment. Submit the delivery order and wait for the final invoice in your buyer account.",
       },
       { status: 422 },
     );

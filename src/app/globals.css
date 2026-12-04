@@ -1064,6 +1064,16 @@ label :is(input, select, textarea) {
   border-color: rgba(255, 255, 255, 0.2);
   color: white;
 }
+.checkout-ship-address {
+  min-width: 0;
+  margin: 0 0 16px;
+  padding: 12px 14px 0;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+.checkout-ship-address legend {
+  padding: 0 6px;
+  font-weight: 700;
+}
 .total-row {
   display: flex;
   justify-content: space-between;

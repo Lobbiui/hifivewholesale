@@ -6,6 +6,7 @@ import { getDatabase } from "@/lib/server/database";
 import { queueAndSendEmail } from "@/lib/server/email";
 import { issueInvoiceNumber } from "@/lib/server/invoice-number";
 import { publicSiteOrigin } from "@/lib/server/public-origin";
+import { canIssueDeliveryInvoice, type DeliveryInvoiceCandidate } from "@/lib/delivery-quote";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -34,22 +35,25 @@ export async function POST(request: Request) {
   const parsed = input.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
     return NextResponse.json(
-      { ok: false, message: "Enter a valid delivery charge." },
+      { ok: false, message: "Enter a valid fulfillment charge." },
       { status: 422 },
     );
   }
 
   const database = await getDatabase();
   const issued = await database.transaction(async (transaction) => {
-    const eligible = await transaction.query<{ id: string }>(
-      `SELECT id FROM order_requests
-        WHERE id=$1 AND fulfillment_method='DELIVERY'
-          AND order_source='BUYER_CHECKOUT' AND payment_status='UNPAID'
-          AND state NOT IN ('CONVERTED','DECLINED')
+    const candidate = await transaction.query<DeliveryInvoiceCandidate>(
+      `SELECT fulfillment_method AS "fulfillmentMethod", order_source AS "orderSource",
+              payment_status AS "paymentStatus", state
+         FROM order_requests
+        WHERE id=$1
         FOR UPDATE`,
       [parsed.data.orderId],
     );
-    if (!eligible.rows[0]) return null;
+    const order = candidate.rows[0];
+    if (!order || !canIssueDeliveryInvoice(order)) return null;
+    const ship = order.fulfillmentMethod === "SHIP";
+    const chargeLabel = ship ? "shipping" : "delivery";
     const invoiceNumber = await issueInvoiceNumber(transaction);
     const updated = await transaction.query<IssuedInvoice>(
       `UPDATE order_requests
@@ -60,9 +64,7 @@ export async function POST(request: Request) {
               invoice_status='ISSUED',invoice_issued_at=CURRENT_TIMESTAMP,
               invoice_expires_at=CURRENT_TIMESTAMP+INTERVAL '30 days',
               invoice_notes=NULLIF($4,''),invoice_number=$5,updated_at=CURRENT_TIMESTAMP
-        WHERE id=$1 AND fulfillment_method='DELIVERY'
-          AND order_source='BUYER_CHECKOUT' AND payment_status='UNPAID'
-          AND state NOT IN ('CONVERTED','DECLINED')
+        WHERE id=$1
       RETURNING id,order_number,invoice_number,contact_email,organization_id,estimated_total_cents`,
       [parsed.data.orderId, admin.id, parsed.data.shippingCents, parsed.data.notes, invoiceNumber],
     );
@@ -71,20 +73,21 @@ export async function POST(request: Request) {
     await transaction.query(
       `INSERT INTO audit_events (
          id,actor_user_id,organization_id,action,aggregate_type,aggregate_id,after_json
-       ) VALUES ($1,$2,$3,'DELIVERY_INVOICE_ISSUED','ORDER_REQUEST',$4,$5)`,
-      [randomUUID(), admin.id, invoice.organization_id, invoice.id, {
+       ) VALUES ($1,$2,$3,$4,'ORDER_REQUEST',$5,$6)`,
+      [randomUUID(), admin.id, invoice.organization_id,
+        ship ? "SHIP_INVOICE_ISSUED" : "DELIVERY_INVOICE_ISSUED", invoice.id, {
         invoiceNumber: invoice.invoice_number,
         shippingCents: parsed.data.shippingCents,
         totalCents: invoice.estimated_total_cents,
       }],
     );
-    await queueAndSendEmail(transaction, {
-      templateKey: "delivery_invoice_issued",
+    const notification = await queueAndSendEmail(transaction, {
+      templateKey: ship ? "shipping_invoice_issued" : "delivery_invoice_issued",
       recipient: invoice.contact_email,
-      subject: `HiFive delivery invoice ${invoice.invoice_number}`,
-      text: `HiFive Supply finalized delivery and issued invoice ${invoice.invoice_number} for $${(invoice.estimated_total_cents / 100).toFixed(2)}. Sign in to your buyer account to review and pay it within 30 days: ${publicSiteOrigin(request)}/account`,
+      subject: `HiFive ${chargeLabel} invoice ${invoice.invoice_number}`,
+      text: `HiFive Supply confirmed your ${chargeLabel} charge and issued invoice ${invoice.invoice_number} for $${(invoice.estimated_total_cents / 100).toFixed(2)}. Sign in to your buyer account to review and pay it within 30 days: ${publicSiteOrigin(request)}/account`,
     });
-    return invoice;
+    return { invoice, emailSent: notification.delivered };
   });
 
   if (!issued) {
@@ -92,7 +95,7 @@ export async function POST(request: Request) {
       {
         ok: false,
         message:
-          "Only an unpaid delivery quote can be converted into an invoice. Refresh the order before trying again.",
+          "Only an unpaid shipping or delivery quote can be converted into an invoice. Refresh the order before trying again.",
       },
       { status: 409 },
     );
@@ -100,10 +103,11 @@ export async function POST(request: Request) {
   return NextResponse.json(
     {
       ok: true,
+      emailSent: issued.emailSent,
       invoice: {
-        id: issued.id,
-        orderNumber: issued.invoice_number,
-        totalCents: issued.estimated_total_cents,
+        id: issued.invoice.id,
+        orderNumber: issued.invoice.invoice_number,
+        totalCents: issued.invoice.estimated_total_cents,
       },
     },
     { status: 201 },

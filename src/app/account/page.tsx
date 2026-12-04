@@ -41,6 +41,7 @@ type BuyerOrder = {
   orderNumber: string;
   status: string;
   method: string;
+  shippingQuotePending: boolean;
   estimatedTotal: number | null;
   pricingPending: boolean;
   paymentStatus: string;
@@ -338,13 +339,13 @@ export default function BuyerAccountPage() {
                           </small> : null}
                         </div>
                         <span>
-                          {order.itemCount} items · {order.method}
+                          {order.itemCount} items · {order.method === "ship" ? "Shipping" : order.method}
                           <small>
                             Payment: {order.paymentStatus}
                             {order.amountPaid > 0
                               ? ` · $${order.amountPaid.toFixed(2)}`
                               : ""}
-                            {order.remainingBalance > 0
+                            {order.remainingBalance > 0 && !order.shippingQuotePending
                               ? ` · $${order.remainingBalance.toFixed(2)} remaining`
                               : ""}
                             {order.amountRefunded > 0
@@ -355,7 +356,7 @@ export default function BuyerAccountPage() {
                         <strong>
                           {order.manualInvoice
                             ? order.invoiceStatus
-                            : order.status}
+                            : order.shippingQuotePending ? "Shipping quote pending" : order.status}
                         </strong>
                       </div>
                       {order.invoiceAvailable ? (
