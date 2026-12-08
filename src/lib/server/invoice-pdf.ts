@@ -23,6 +23,7 @@ export type InvoicePdfData = {
   hdcpTaxCents: number;
   salesTaxCents: number;
   shippingCents: number;
+  invoiceFee?: { name: string; cents: number };
   amountPaidCents: number;
   amountRefundedCents: number;
   cardFeePaidCents: number;
@@ -186,7 +187,7 @@ export function generateInvoicePdf(invoice: InvoicePdfData) {
     commands.push(textCommand(value, 478, y, 9, true));
   });
 
-  let tableTop = 510;
+  let tableTop = 498;
   if (invoice.shippingAddress?.length) {
     commands.push(textCommand("SHIP TO", 42, 558, 8, true, "0.45 0.22 0.70"));
     const lines = invoice.shippingAddress.flatMap((line) => wrap(line, 36));
@@ -231,16 +232,9 @@ export function generateInvoicePdf(invoice: InvoicePdfData) {
       ),
     );
     y -= rowHeight;
-    commands.push(`0.87 0.84 0.89 RG 42 ${y + 7} m 570 ${y + 7} l S`);
+    commands.push(`0.87 0.84 0.89 RG 42 ${y + 15} m 570 ${y + 15} l S`);
   }
 
-  if (y < 175) {
-    pageIndex += 1;
-    pages.push([]);
-    commands = pages[pageIndex];
-    pageHeader(commands, "INVOICE TOTALS", invoice.orderNumber);
-    y = 650;
-  }
   const totals = [
     ["Merchandise subtotal", money(invoice.subtotalCents)],
     ["TN HDCP tax", money(invoice.hdcpTaxCents)],
@@ -250,16 +244,29 @@ export function generateInvoicePdf(invoice: InvoicePdfData) {
     ...(invoice.shippingCents
       ? [["Shipping", money(invoice.shippingCents)]]
       : []),
+    ...(invoice.invoiceFee ? [[invoice.invoiceFee.name, money(invoice.invoiceFee.cents)]] : []),
     ["Order total", money(invoice.estimatedTotalCents)],
     ["Amount paid", money(invoice.amountPaidCents)],
     ["Amount refunded", money(invoice.amountRefundedCents)],
     ...(invoice.cardFeePaidCents ? [["Card fees paid", money(invoice.cardFeePaidCents)]] : []),
     ["Remaining balance", money(Math.max(0,(invoice.estimatedTotalCents ?? 0)-invoice.amountPaidCents))],
   ];
-  totals.forEach(([label, value], index) => {
-    const totalY = y - 18 - index * 22;
-    commands.push(textCommand(label, 390, totalY, 9, index === 0));
+  const totalRows = totals.map(([label, value]) => ({ lines: wrap(label, 23), value }));
+  const totalsHeight = totalRows.reduce((height, row) => height + 22 + (row.lines.length - 1) * 11, 0);
+  if (y < 72 + totalsHeight) {
+    pageIndex += 1;
+    pages.push([]);
+    commands = pages[pageIndex];
+    pageHeader(commands, "INVOICE TOTALS", invoice.orderNumber);
+    y = 650;
+  }
+  let totalY = y - 18;
+  totalRows.forEach(({ lines, value }, index) => {
+    lines.forEach((line, lineIndex) =>
+      commands.push(textCommand(line, 390, totalY - lineIndex * 11, 9, index === 0)),
+    );
     commands.push(textCommand(value, 510, totalY, 10, true));
+    totalY -= 22 + (lines.length - 1) * 11;
   });
   if (invoice.paymentReference) {
     commands.push(

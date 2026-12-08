@@ -67,6 +67,8 @@ type OrderRequestRow = {
   minimum_installment_percent_bps?: number;
   card_fee_rate_bps?: number;
   card_fee_paid_cents?: number;
+  invoice_fee_name?: string | null;
+  invoice_fee_cents?: number;
 };
 
 export async function GET() {
@@ -79,6 +81,7 @@ export async function GET() {
             r.amount_refunded_cents,r.order_source,r.invoice_status,r.invoice_expires_at,
             r.payment_terms,r.payment_due_at,r.deposit_percent_bps,
             r.minimum_installment_percent_bps,r.card_fee_rate_bps,r.card_fee_paid_cents,
+            r.invoice_fee_name,r.invoice_fee_cents,
             COALESCE(SUM(i.quantity_cases), 0)::int AS item_count,
             f.method AS shipping_method, f.status AS shipping_status, f.tracking_number,
             f.tracking_url, f.service_level, f.package_count, f.estimated_delivery_date,
@@ -258,6 +261,7 @@ export async function POST(request: Request) {
 }
 
 function serializeOrder(row: OrderRequestRow) {
+  const invoiceFeeCents = row.invoice_fee_cents ?? 0;
   return {
     id: row.id,
     orderNumber: row.invoice_number ?? row.order_number,
@@ -283,6 +287,9 @@ function serializeOrder(row: OrderRequestRow) {
     amountPaid: (row.amount_paid_cents ?? 0) / 100,
     amountRefunded: (row.amount_refunded_cents ?? 0) / 100,
     cardFeesPaid: (row.card_fee_paid_cents ?? 0) / 100,
+    invoiceFee: row.invoice_fee_name && invoiceFeeCents > 0
+      ? { name: row.invoice_fee_name, amount: invoiceFeeCents / 100 }
+      : null,
     remainingBalance: Math.max(0,
       Number(row.estimated_total_cents ?? 0) - Number(row.amount_paid_cents ?? 0),
     ) / 100,

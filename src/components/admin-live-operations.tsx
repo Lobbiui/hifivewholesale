@@ -5,6 +5,7 @@ import { AdminCustomerAccounts } from "@/components/admin-customer-accounts";
 import { AdminSalesReports } from "@/components/admin-sales-reports";
 import { canIssueDeliveryInvoice, requiresFulfillmentQuote } from "@/lib/delivery-quote";
 import { shippingAddressLines, type ShippingAddress } from "@/lib/order-shipping-address";
+import { InvoiceFeeFields, type InvoiceFeeFieldsValue } from "@/components/invoice-fee-fields";
 type Row=Record<string,unknown>;type Data={orders:Row[];customers:Row[];brands:Row[];loyalty:Row|null;promotions:Row[];blogs:Row[];distributors:Row[];tiers:Row[];markets:Row[];emails:Row[];contacts:Row[]};
 const empty:Data={orders:[],customers:[],brands:[],loyalty:null,promotions:[],blogs:[],distributors:[],tiers:[],markets:[],emails:[],contacts:[]};
 function useOperations(){const [data,setData]=useState<Data>(empty),[message,setMessage]=useState("Loading…");const load=useCallback(async()=>{const response=await fetch("/api/admin/operations",{cache:"no-store"});const result=await response.json() as Data;if(!response.ok)throw new Error();setData(result);setMessage("")},[]);useEffect(()=>{const initial=window.setTimeout(()=>void load().catch(()=>setMessage("Operational records could not be loaded.")),0);return()=>window.clearTimeout(initial)},[load]);const mutate=async(payload:Row)=>{const response=await fetch("/api/admin/operations",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});if(!response.ok){setMessage("The change could not be saved.");return false}setMessage("Saved.");await load();return true};return{data,message,mutate,load}}
@@ -27,7 +28,9 @@ function FragmentOrder({row,open,toggle,mutate,note,reload}:{row:Row;open:boolea
     <tr>
       <td><b>{text(row.invoice_number)||text(row.order_number)}</b><small>{date(row.submitted_at)} · PO {text(row.purchase_order_number)||"—"}</small></td>
       <td>{text(row.customer)}<small>{text(row.contact_email)}</small></td>
-      <td>{text(row.cases)}</td><td>{money(row.estimated_total_cents)}<small>{money(row.subtotal_cents)} merchandise · {money(row.hdcp_tax_cents)} TN HDCP tax{Number(row.shipping_cents??0)>0?` · ${money(row.shipping_cents)} shipping`:""}</small></td><td><b>{text(row.payment_status).replaceAll("_"," ")||"UNPAID"}</b><small>{text(row.payment_account_type)} {text(row.payment_masked_account)}</small></td>
+      <td>{text(row.cases)}</td><td>{money(row.estimated_total_cents)}<small>{money(row.subtotal_cents)} merchandise · {money(row.hdcp_tax_cents)} TN HDCP tax{Number(row.shipping_cents??0)>0?` · ${money(row.shipping_cents)} shipping`:""}</small>
+        {Number(row.invoice_fee_cents) > 0 && <small>{text(row.invoice_fee_name)} · {money(row.invoice_fee_cents)}</small>}
+      </td><td><b>{text(row.payment_status).replaceAll("_"," ")||"UNPAID"}</b><small>{text(row.payment_account_type)} {text(row.payment_masked_account)}</small></td>
       <td><select value={text(row.state)} onChange={event=>void mutate({action:"order_status",id:row.id,state:event.target.value})}><option>SUBMITTED_FOR_REVIEW</option><option>PRICING_REVIEW</option><option>READY_FOR_CHECKOUT</option><option>CONVERTED</option><option>DECLINED</option></select></td>
       <td><b>{text(row.shipping_status).replaceAll("_"," ")||"Not scheduled"}</b><small>{text(row.shipping_method).replaceAll("_"," ")||text(row.fulfillment_method)}</small></td>
       <td><button className="admin-button fulfillment-manage" onClick={toggle} aria-expanded={open}>Fulfillment <ChevronDown className={open?"rotate":""}/></button>{row.invoice_available?<a className="link-button invoice-download-link" href={`/api/admin/invoices/${encodeURIComponent(text(row.id))}`} download><Download/>Invoice PDF</a>:<small>Invoice expired</small>}<button className="link-button" onClick={()=>note(row)}>{text(row.latest_note)||"Add note"}</button></td>
@@ -61,6 +64,7 @@ function PaymentManager({row,reload}:{row:Row;reload:()=>Promise<void>}){
 function DeliveryInvoiceIssuer({row,reload}:{row:Row;reload:()=>Promise<void>}){
   const [notice,setNotice]=useState("");
   const [busy,setBusy]=useState(false);
+  const [invoiceFee,setInvoiceFee]=useState<InvoiceFeeFieldsValue | null>(null);
   const fulfillmentMethod = text(row.fulfillment_method);
   if (!requiresFulfillmentQuote(fulfillmentMethod)) return null;
   const shipping = fulfillmentMethod === "SHIP";
@@ -90,7 +94,10 @@ function DeliveryInvoiceIssuer({row,reload}:{row:Row;reload:()=>Promise<void>}){
       const response = await fetch("/api/admin/delivery-invoices", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ orderId: row.id, shippingCents, notes: form.get("invoiceNotes") }),
+        body: JSON.stringify({
+          orderId: row.id, shippingCents, notes: form.get("invoiceNotes"),
+          invoiceFee: invoiceFee && { name: invoiceFee.name, rateBps: Math.round(Number(invoiceFee.ratePercent) * 100) },
+        }),
       });
       const result = await response.json() as { message?: string; emailSent?: boolean; invoice?: { orderNumber: string; totalCents: number } };
       if (!response.ok || !result.invoice) {
@@ -119,6 +126,7 @@ function DeliveryInvoiceIssuer({row,reload}:{row:Row;reload:()=>Promise<void>}){
     {eligible && <form className="delivery-invoice-form" onSubmit={submit}>
       <label>Customer {chargeLabel} charge ($)<input name="fulfillmentCharge" type="number" min="0" max="100000" step="0.01" required placeholder="0.00" /></label>
       <label>Invoice note <small>(optional)</small><textarea name="invoiceNotes" maxLength={4000} placeholder="Timing or customer-facing terms" /></label>
+      <InvoiceFeeFields value={invoiceFee} onChange={setInvoiceFee} />
       <button className="admin-button primary" disabled={busy}><Truck />{busy ? "Issuing…" : "Issue final invoice"}</button>
     </form>}
   </section>

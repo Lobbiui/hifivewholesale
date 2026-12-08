@@ -2983,6 +2983,63 @@ body {
 .manual-invoice-line label:not(:first-child) {
   flex: 0 1 180px;
 }
+.manual-line-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.custom-invoice-item,
+.invoice-fee-inputs {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr));
+}
+.custom-invoice-item {
+  flex: 1;
+  min-width: 0;
+}
+.custom-invoice-item .full-field,
+.invoice-fee-fields {
+  grid-column: 1 / -1;
+}
+.invoice-fee-fields {
+  min-width: 0;
+  margin: 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid #ded5e4;
+  border-radius: 0.65rem;
+}
+.invoice-fee-fields legend {
+  font-weight: 700;
+  padding: 0 0.25rem;
+}
+.invoice-fee-fields .invoice-fee-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+.invoice-fee-fields .invoice-fee-toggle input {
+  width: 1.15rem;
+  min-height: 1.15rem;
+  height: 1.15rem;
+  margin: 0;
+}
+.invoice-fee-fields > small {
+  display: block;
+  margin-top: 0.35rem;
+}
+.delivery-invoice-form:has(.invoice-fee-fields) {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+}
+.delivery-invoice-form:has(.invoice-fee-fields) > button {
+  grid-column: 1 / -1;
+  justify-self: end;
+}
+@media (max-width: 800px) {
+  .delivery-invoice-form:has(.invoice-fee-fields) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .manual-invoice-total {
   border-top: 2px solid #201329;
   margin: 1rem 0;

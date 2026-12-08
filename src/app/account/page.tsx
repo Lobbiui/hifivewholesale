@@ -57,6 +57,7 @@ type BuyerOrder = {
   invoiceAvailable: boolean;
   remainingBalance: number;
   cardFeesPaid: number;
+  invoiceFee: { name: string; amount: number } | null;
   paymentTerms: string;
   paymentDueAt: string | null;
   depositPercent: number;
@@ -352,6 +353,7 @@ export default function BuyerAccountPage() {
                               ? ` · $${order.amountRefunded.toFixed(2)} returned`
                               : ""}
                           </small>
+                          {order.invoiceFee && <small>{order.invoiceFee.name}: ${order.invoiceFee.amount.toFixed(2)}</small>}
                         </span>
                         <strong>
                           {order.manualInvoice

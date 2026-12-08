@@ -2,15 +2,37 @@
 
 import { Download, FilePlus2, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { sellingUnitLabel } from "@/lib/selling-unit";
+import { sellingUnitLabel, normalizeSellingUnit, type SellingUnit } from "@/lib/selling-unit";
+import { hdcpTaxProfiles, hdcpTaxProfileLabels, hdcpTaxValueLabels, type HdcpTaxProfile } from "@/lib/hdcp-tax";
+import { InvoiceFeeFields, type InvoiceFeeFieldsValue } from "@/components/invoice-fee-fields";
 
 type Row = Record<string, unknown>;
-type Line = {
+type CatalogLine = {
+  kind: "catalog";
   key: string;
   variantId: string;
   quantity: number;
   customPrice: string;
 };
+type CustomLine = {
+  kind: "custom";
+  key: string;
+  description: string;
+  quantity: number;
+  unitPrice: string;
+  sellingUnit: SellingUnit;
+  unitsPerCase: number;
+  hdcpTaxProfile: HdcpTaxProfile | "";
+  hdcpTaxValue: string;
+};
+type Line = CatalogLine | CustomLine;
+const blankCatalogLine = (): CatalogLine => ({
+  kind: "catalog", key: crypto.randomUUID(), variantId: "", quantity: 1, customPrice: "",
+});
+const blankCustomLine = (): CustomLine => ({
+  kind: "custom", key: crypto.randomUUID(), description: "", quantity: 1, unitPrice: "",
+  sellingUnit: "UNIT", unitsPerCase: 1, hdcpTaxProfile: "", hdcpTaxValue: "",
+});
 const text = (value: unknown) => String(value ?? "");
 const number = (value: unknown) => Number(value ?? 0);
 const money = (cents: unknown) =>
@@ -47,10 +69,10 @@ export function AdminSalesWorkspace() {
   const [notes, setNotes] = useState("");
   const [paymentTerms, setPaymentTerms] = useState("DUE_IN_FULL");
   const [cardFeeRate, setCardFeeRate] = useState("");
+  const [invoiceFee, setInvoiceFee] = useState<InvoiceFeeFieldsValue | null>(null);
+  const [saving, setSaving] = useState(false);
   const invoiceForm = useRef<HTMLFormElement>(null);
-  const [lines, setLines] = useState<Line[]>([
-    { key: crypto.randomUUID(), variantId: "", quantity: 1, customPrice: "" },
-  ]);
+  const [lines, setLines] = useState<Line[]>(() => [blankCatalogLine()]);
   const load = useCallback(async () => {
     const response = await fetch("/api/admin/manual-invoices", {
       cache: "no-store",
@@ -72,6 +94,10 @@ export function AdminSalesWorkspace() {
   }, [load]);
   const canCustomPrice =
     data.role !== "SALES_REP" || Boolean(data.profile.custom_pricing_enabled);
+  const canSetInvoiceFee = data.role === "ADMIN" || data.role === "SUPER_ADMIN";
+  const replaceLine = (line: Line) => setLines((current) =>
+    current.map((item) => item.key === line.key ? line : item),
+  );
   const sortedProducts = useMemo(() => {
     const collator = new Intl.Collator("en", { sensitivity: "base", numeric: true });
     return [...data.products].sort((left, right) =>
@@ -86,6 +112,7 @@ export function AdminSalesWorkspace() {
     [data.products],
   );
   const merchandise = lines.reduce((sum, line) => {
+    if (line.kind === "custom") return sum + Math.round(Number(line.unitPrice) * 100) * line.quantity;
     const row = selected.get(line.variantId);
     const cents = line.customPrice
       ? Math.round(Number(line.customPrice) * 100)
@@ -95,51 +122,65 @@ export function AdminSalesWorkspace() {
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    if (!customerId || lines.some((line) => !line.variantId)) {
-      setMessage("Choose a customer and product for every line.");
+    if (!customerId || lines.some((line) => line.kind === "catalog" ? !line.variantId : !line.description.trim())) {
+      setMessage("Choose a customer and complete every invoice line.");
       return;
     }
     if (editingId && !window.confirm(`Save changes to ${editingOrderNumber} and email the revised invoice to the customer?`)) return;
+    setSaving(true);
     setMessage(editingId ? "Updating invoice…" : "Issuing invoice…");
-    const response = await fetch("/api/admin/manual-invoices", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: editingId ? "update" : "create",
-        ...(editingId ? { id: editingId } : {}),
-        customerId,
-        salesRepId: salesRepId || null,
-        fulfillmentMethod: form.get("fulfillmentMethod"),
-        purchaseOrder: form.get("purchaseOrder"),
-        notes: form.get("notes"),
-        shippingCents: Math.round(Number(form.get("shipping") || 0) * 100),
-        paymentTerms,
-        cardFeeRatePercent: Number(cardFeeRate || 0),
-        items: lines.map((line) => ({
-          variantId: line.variantId,
-          quantity: line.quantity,
-          customCasePriceCents:
-            line.customPrice === ""
-              ? null
-              : Math.round(Number(line.customPrice) * 100),
-        })),
-      }),
-    });
-    const result = (await response.json()) as {
-      message?: string;
-      invoice?: { orderNumber: string };
-    };
-    if (!response.ok) {
-      setMessage(result.message || "The invoice could not be issued.");
-      return;
+    try {
+      const response = await fetch("/api/admin/manual-invoices", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: editingId ? "update" : "create",
+          ...(editingId ? { id: editingId } : {}),
+          customerId,
+          salesRepId: salesRepId || null,
+          fulfillmentMethod: form.get("fulfillmentMethod"),
+          purchaseOrder: form.get("purchaseOrder"),
+          notes: form.get("notes"),
+          shippingCents: Math.round(Number(form.get("shipping") || 0) * 100),
+          paymentTerms,
+          cardFeeRatePercent: Number(cardFeeRate || 0),
+          invoiceFee: canSetInvoiceFee ? invoiceFee && {
+            name: invoiceFee.name, rateBps: Math.round(Number(invoiceFee.ratePercent) * 100),
+          } : undefined,
+          items: lines.map((line) => line.kind === "custom" ? {
+            description: line.description,
+            quantity: line.quantity,
+            unitPriceCents: Math.round(Number(line.unitPrice) * 100),
+            sellingUnit: line.sellingUnit,
+            unitsPerCase: line.unitsPerCase,
+            hdcpTaxProfile: line.hdcpTaxProfile,
+            hdcpTaxValue: Number(line.hdcpTaxValue || 0),
+          } : {
+            variantId: line.variantId,
+            quantity: line.quantity,
+            customCasePriceCents: line.customPrice === "" ? null : Math.round(Number(line.customPrice) * 100),
+          }),
+        }),
+      });
+      const result = (await response.json()) as {
+        message?: string;
+        invoice?: { orderNumber: string };
+        emailSent?: boolean;
+      };
+      if (!response.ok) {
+        setMessage(result.message || "The invoice could not be issued.");
+        return;
+      }
+      const invoiceNumber = result.invoice?.orderNumber || editingOrderNumber || "Invoice";
+      const emailMessage = result.emailSent ? "Customer email sent." : "Customer email could not be sent.";
+      resetBuilder();
+      const listRefreshed = await load().then(() => true, () => false);
+      setMessage(`${invoiceNumber} ${editingId ? "updated" : "issued"}. ${emailMessage}${listRefreshed ? "" : " Reload to refresh the invoice list."}`);
+    } catch {
+      setMessage("Check the invoice list to confirm whether your changes were saved.");
+    } finally {
+      setSaving(false);
     }
-    setMessage(
-      editingId
-        ? `${result.invoice?.orderNumber || editingOrderNumber} updated and emailed to the customer.`
-        : `${result.invoice?.orderNumber || "Invoice"} issued and emailed to the customer.`,
-    );
-    resetBuilder();
-    await load();
   };
   const resetBuilder = () => {
     setEditingId("");
@@ -152,7 +193,8 @@ export function AdminSalesWorkspace() {
     setNotes("");
     setPaymentTerms("DUE_IN_FULL");
     setCardFeeRate(data.cardFeeChargingEnabled ? "3" : "0");
-    setLines([{ key: crypto.randomUUID(), variantId: "", quantity: 1, customPrice: "" }]);
+    setInvoiceFee(null);
+    setLines([blankCatalogLine()]);
   };
   const editInvoice = (row: Row) => {
     const invoiceItems = Array.isArray(row.items) ? row.items as Row[] : [];
@@ -167,12 +209,18 @@ export function AdminSalesWorkspace() {
     setNotes(text(row.invoice_notes));
     setPaymentTerms(text(row.payment_terms) || "DUE_IN_FULL");
     setCardFeeRate((number(row.card_fee_rate_bps) / 100).toFixed(2));
-    setLines(invoiceItems.length ? invoiceItems.map((item) => ({
-      key: crypto.randomUUID(),
-      variantId: text(item.variantId),
-      quantity: Math.max(1, number(item.quantity)),
+    setInvoiceFee(row.invoice_fee_name ? {
+      name: text(row.invoice_fee_name), ratePercent: (number(row.invoice_fee_rate_bps) / 100).toFixed(2),
+    } : null);
+    setLines(invoiceItems.length ? invoiceItems.map((item) => item.description ? ({
+      ...blankCustomLine(), description: text(item.description), quantity: number(item.quantity),
+      unitPrice: (number(item.unitPriceCents) / 100).toFixed(2), sellingUnit: normalizeSellingUnit(item.sellingUnit),
+      unitsPerCase: number(item.unitsPerCase) || 1, hdcpTaxProfile: item.hdcpTaxProfile as HdcpTaxProfile,
+      hdcpTaxValue: text(item.hdcpTaxValue),
+    }) : ({
+      ...blankCatalogLine(), variantId: text(item.variantId), quantity: Math.max(1, number(item.quantity)),
       customPrice: item.customCasePriceCents == null ? "" : (number(item.customCasePriceCents) / 100).toFixed(2),
-    })) : [{ key: crypto.randomUUID(), variantId: "", quantity: 1, customPrice: "" }]);
+    })) : [blankCatalogLine()]);
     setMessage(`Editing ${displayNumber}. Saving will recalculate totals and notify the customer.`);
     window.setTimeout(() => invoiceForm.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 0);
   };
@@ -202,7 +250,7 @@ export function AdminSalesWorkspace() {
           <span className="eyebrow">Assigned-account sales</span>
           <h2>INVOICES & COMMISSIONS.</h2>
           <p>
-            Select an approved customer, build an invoice from the live catalog,
+            Select an approved customer, build an invoice,
             and issue it by email. Paid invoices enter the normal order and
             fulfillment workflow.
           </p>
@@ -316,7 +364,7 @@ export function AdminSalesWorkspace() {
               <option value="NET_15">Net 15 · 50% down · 25% minimum installments</option>
             </select>
           </label>
-          <label>
+          {data.cardFeeChargingEnabled && <label>
             Credit-card fee (%)
             <input type="number" min="0" max="3" step="0.01" value={cardFeeRate}
               disabled={!data.cardFeeChargingEnabled}
@@ -324,7 +372,11 @@ export function AdminSalesWorkspace() {
             <small>{data.cardFeeChargingEnabled
               ? "Applied only to approved card charges; excluded from commission."
               : "Locked at 0% until merchant-processor surcharge approval is configured."}</small>
-          </label>
+          </label>}
+          {canSetInvoiceFee && <InvoiceFeeFields value={invoiceFee} onChange={(value) => {
+            setInvoiceFee(value);
+            if (value) setCardFeeRate("0");
+          }} />}
           <label className="full-field">
             Invoice notes
             <textarea name="notes" rows={3} maxLength={4000} value={notes} onChange={(event) => setNotes(event.target.value)} />
@@ -333,27 +385,25 @@ export function AdminSalesWorkspace() {
         <div className="manual-invoice-lines">
           <div className="manual-line-head">
             <b>Invoice items</b>
-            <button
-              type="button"
-              className="admin-button"
-              onClick={() =>
-                setLines((current) => [
-                  ...current,
-                  {
-                    key: crypto.randomUUID(),
-                    variantId: "",
-                    quantity: 1,
-                    customPrice: "",
-                  },
-                ])
-              }
-            >
-              <Plus />
-              Add item
-            </button>
+            <div className="manual-line-actions">
+              <button type="button" className="admin-button"
+                onClick={() => setLines((current) => [...current, blankCatalogLine()])}>
+                <Plus />Add catalog item
+              </button>
+              {canCustomPrice && (
+                <button type="button" className="admin-button" onClick={() => setLines((current) => {
+                  if (current.length === 1 && current[0].kind === "catalog" && !current[0].variantId)
+                    return [blankCustomLine()];
+                  return [...current, blankCustomLine()];
+                })}>
+                  <Plus />Add custom item
+                </button>
+              )}
+            </div>
           </div>
           {lines.map((line, index) => (
             <div className="manual-invoice-line" key={line.key}>
+              {line.kind === "custom" ? <CustomLineFields line={line} onChange={replaceLine} /> : <>
               <label>
                 Product / option
                 <select
@@ -427,6 +477,7 @@ export function AdminSalesWorkspace() {
               ) : (
                 <small>Catalog pricing enforced</small>
               )}
+              </>}
               <button
                 type="button"
                 className="icon-button"
@@ -452,7 +503,7 @@ export function AdminSalesWorkspace() {
             from this merchandise subtotal after the invoice is fully paid.
           </small>
         </div>
-        <button className="admin-button primary">
+        <button className="admin-button primary" disabled={saving}>
           <FilePlus2 />
           {editingId ? "Save changes & email customer" : "Issue invoice & email customer"}
         </button>
@@ -490,7 +541,9 @@ export function AdminSalesWorkspace() {
                       {(number(row.commission_rate_bps) / 100).toFixed(2)}%
                     </small>
                   </td>
-                  <td>{money(row.estimated_total_cents)}</td>
+                  <td>{money(row.estimated_total_cents)}
+                    {number(row.invoice_fee_cents) > 0 && <small>{text(row.invoice_fee_name)} · {money(row.invoice_fee_cents)}</small>}
+                  </td>
                   <td>{text(row.payment_status)}<small>{money(row.amount_paid_cents)} paid · {money(Math.max(0,number(row.estimated_total_cents)-number(row.amount_paid_cents)))} remaining</small><small>{text(row.payment_terms)==="NET_15"?`Net 15 · due ${new Date(text(row.payment_due_at)).toLocaleDateString()}`:"Due in full"}</small></td>
                   <td>{money(row.commission_earned_cents)}</td>
                   <td>
@@ -533,5 +586,65 @@ export function AdminSalesWorkspace() {
         </table>
       </div>
     </>
+  );
+}
+
+function CustomLineFields({ line, onChange }: { line: CustomLine; onChange: (line: CustomLine) => void }) {
+  const hasTaxValue = line.hdcpTaxProfile !== "" && line.hdcpTaxProfile !== "NONE";
+  const sellingUnit = sellingUnitLabel(line.sellingUnit);
+  return (
+    <div className="custom-invoice-item">
+      <label className="full-field">
+        Item description
+        <input value={line.description} maxLength={160} required
+          onChange={(event) => onChange({ ...line, description: event.target.value })} />
+      </label>
+      <label>
+        Sold by
+        <select value={line.sellingUnit} onChange={(event) => onChange({
+          ...line, sellingUnit: normalizeSellingUnit(event.target.value), unitsPerCase: 1,
+        })}>
+          <option value="UNIT">Unit</option>
+          <option value="CASE">Case</option>
+        </select>
+      </label>
+      <label>
+        Quantity
+        <input type="number" min="1" max="999" required value={line.quantity || ""}
+          onChange={(event) => onChange({ ...line, quantity: Number(event.target.value) })} />
+      </label>
+      <label>
+        Price per {sellingUnit} ($)
+        <input type="number" min="0" max="1000000" step="0.01" required value={line.unitPrice}
+          onChange={(event) => onChange({ ...line, unitPrice: event.target.value })} />
+      </label>
+      {line.sellingUnit === "CASE" && (
+        <label>
+          Units per case
+          <input type="number" min="1" max="100000" required value={line.unitsPerCase || ""}
+            onChange={(event) => onChange({ ...line, unitsPerCase: Number(event.target.value) })} />
+        </label>
+      )}
+      <label>
+        TN HDCP tax treatment
+        <select required value={line.hdcpTaxProfile} onChange={(event) => onChange({
+          ...line, hdcpTaxProfile: event.target.value as CustomLine["hdcpTaxProfile"], hdcpTaxValue: "",
+        })}>
+          <option value="">Choose tax treatment</option>
+          {hdcpTaxProfiles.map((profile) => (
+            <option value={profile} key={profile}>
+              {profile === "FIXED_PER_CASE" ? `Fixed amount per ${sellingUnit}` : hdcpTaxProfileLabels[profile]}
+            </option>
+          ))}
+        </select>
+      </label>
+      {hasTaxValue && line.hdcpTaxProfile && (
+        <label>
+          {line.hdcpTaxProfile === "FIXED_PER_CASE" ? `Tax dollars per ${sellingUnit}` : hdcpTaxValueLabels[line.hdcpTaxProfile]}
+          <input type="number" min="0" max="1000000" step="0.0001" required value={line.hdcpTaxValue}
+            onChange={(event) => onChange({ ...line, hdcpTaxValue: event.target.value })} />
+        </label>
+      )}
+    </div>
   );
 }
