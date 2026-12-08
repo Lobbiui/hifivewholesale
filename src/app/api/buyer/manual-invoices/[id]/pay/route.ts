@@ -5,6 +5,7 @@ import { hasValidRequestOrigin } from "@/lib/server/admin-auth";
 import { canProcessAuthorizeNetFor, chargeAuthorizeNet, type AuthorizeNetResult } from "@/lib/server/authorize-net";
 import { getBuyerIdentity } from "@/lib/server/buyer-auth";
 import { getDatabase } from "@/lib/server/database";
+import { MAX_INVOICE_TOTAL_CENTS } from "@/lib/invoice-fee";
 import {
   cardFeeCents,
   cardFeeChargingEnabled,
@@ -17,7 +18,7 @@ export const dynamic = "force-dynamic";
 
 const input = z.object({
   idempotencyKey: z.string().uuid(),
-  principalAmountCents: z.number().int().min(1).max(100_000_000),
+  principalAmountCents: z.number().int().min(1).max(MAX_INVOICE_TOTAL_CENTS),
   opaqueData: z.object({
     dataDescriptor: z.string().min(1).max(128),
     dataValue: z.string().min(20).max(4096),
@@ -43,6 +44,7 @@ type Invoice = {
   deposit_percent_bps: number;
   minimum_installment_percent_bps: number;
   card_fee_rate_bps: number;
+  invoice_version: string;
 };
 
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
@@ -74,7 +76,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     `SELECT id,order_number,invoice_number,organization_id,contact_email,purchase_order_number,
             estimated_total_cents,invoice_expires_at,invoice_status,payment_status,commission_rate_bps,
             subtotal_cents,amount_paid_cents,card_fee_paid_cents,payment_terms,
-            deposit_percent_bps,minimum_installment_percent_bps,card_fee_rate_bps
+            deposit_percent_bps,minimum_installment_percent_bps,card_fee_rate_bps,
+            updated_at::text AS invoice_version
        FROM order_requests
       WHERE id=$1 AND buyer_user_id=$2 AND organization_id=$3 AND order_source='MANUAL_INVOICE'`,
     [id, buyer.id, buyer.organizationId],
@@ -108,13 +111,25 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const chargeAmountCents = principalAmountCents + feeCents;
   const attemptId = `payment_${randomUUID()}`;
   try {
-    await database.query(
-      `INSERT INTO payment_transactions (
-         id,order_request_id,operation,status,amount_cents,principal_amount_cents,card_fee_cents,
-         idempotency_key,initiated_by_user_id
-       ) VALUES ($1,$2,'CHARGE','PENDING',$3,$4,$5,$6,$7)`,
-      [attemptId, invoice.id, chargeAmountCents, principalAmountCents, feeCents,
-        parsed.data.idempotencyKey, buyer.id],
+    const reserved = await database.transaction(async (transaction) => {
+      const current = await transaction.query(
+        "SELECT id FROM order_requests WHERE id=$1 AND updated_at::text=$2 FOR UPDATE",
+        [id, invoice.invoice_version],
+      );
+      if (!current.rows.length) return false;
+      await transaction.query(
+        `INSERT INTO payment_transactions (
+           id,order_request_id,operation,status,amount_cents,principal_amount_cents,card_fee_cents,
+           idempotency_key,initiated_by_user_id
+         ) VALUES ($1,$2,'CHARGE','PENDING',$3,$4,$5,$6,$7)`,
+        [attemptId, invoice.id, chargeAmountCents, principalAmountCents, feeCents,
+          parsed.data.idempotencyKey, buyer.id],
+      );
+      return true;
+    });
+    if (!reserved) return NextResponse.json(
+      { ok: false, message: "The invoice changed. Refresh before trying again." },
+      { status: 409 },
     );
   } catch {
     return NextResponse.json(

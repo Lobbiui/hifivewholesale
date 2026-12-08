@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getAdminIdentity } from "@/lib/server/admin-auth";
 import { getDatabase, type SqlValue } from "@/lib/server/database";
+import { csvCell } from "@/lib/server/csv-cell";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -140,16 +141,15 @@ export async function GET(request: Request) {
 }
 
 function csvResponse(rows: ReportRow[], period: string) {
-  const cell = (value: unknown) => `"${String(value ?? "").replaceAll('"', '""')}"`;
   const lines = [
-    ["Invoice", "Paid at", "Customer", "Fulfillment", "Invoice principal", "Card fee", "Total charged", "Items"].map(cell).join(","),
+    ["Invoice", "Paid at", "Customer", "Fulfillment", "Invoice principal", "Card fee", "Total charged", "Items"].map(csvCell).join(","),
     ...rows.map((row) => {
       const items = Array.isArray(row.items)
         ? row.items.map((item) => `${String((item as Record<string, unknown>).name ?? "")} x${String((item as Record<string, unknown>).quantity ?? "")}`).join("; ")
         : "";
       return [row.invoice_number, new Date(row.paid_at).toISOString(), row.customer, row.fulfillment_method,
         (Number(row.principal_amount_cents) / 100).toFixed(2), (Number(row.card_fee_cents) / 100).toFixed(2),
-        (Number(row.amount_paid_cents) / 100).toFixed(2), items].map(cell).join(",");
+        (Number(row.amount_paid_cents) / 100).toFixed(2), items].map(csvCell).join(",");
     }),
   ];
   return new Response(lines.join("\r\n"), {

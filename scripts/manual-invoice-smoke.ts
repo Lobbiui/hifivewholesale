@@ -2,6 +2,16 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { cardFeeCents, paymentRequirements } from "../src/lib/invoice-terms";
+import { invoiceFeeCents, invoiceFeeSchema } from "../src/lib/invoice-fee";
+
+const namedFee = invoiceFeeSchema.parse({ name: "Wholesale Handling", rateBps: 300 });
+if (invoiceFeeCents(10_000 + 500 + 1_000, namedFee) !== 345 ||
+    invoiceFeeCents(11_500, { ...namedFee, rateBps: 0 }) !== 0 ||
+    invoiceFeeCents(11_500, null) !== 0 ||
+    invoiceFeeSchema.safeParse({ name: " ", rateBps: 300 }).success ||
+    invoiceFeeSchema.safeParse({ name: "Wholesale Handling", rateBps: 301 }).success) {
+  throw new Error("Named invoice fee amount or validation failed.");
+}
 
 async function main() {
   const database = new PGlite();

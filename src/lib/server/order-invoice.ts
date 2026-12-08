@@ -13,6 +13,7 @@ type InvoiceOrder = {
   company_name: string; contact_name: string | null; line1: string | null; line2: string | null;
   city: string | null; region: string | null; postal_code: string | null;
   shipping_address_json: ShippingAddress | null;
+  invoice_fee_name: string | null; invoice_fee_cents: number;
 };
 
 export async function createOrderInvoice(database: Database, orderId: string) {
@@ -25,7 +26,8 @@ export async function createOrderInvoice(database: Database, orderId: string) {
               r.amount_refunded_cents,r.payment_provider_reference,r.payment_due_at,r.payment_terms,
               r.card_fee_rate_bps,r.card_fee_paid_cents,o.display_name AS company_name,
               owner.display_name AS contact_name,location.line1,location.line2,location.city,
-              location.region,location.postal_code,r.shipping_address_json
+              location.region,location.postal_code,r.shipping_address_json,
+              r.invoice_fee_name,r.invoice_fee_cents
          FROM order_requests r JOIN organizations o ON o.id=r.organization_id
          LEFT JOIN LATERAL (SELECT u.display_name FROM organization_memberships m
            JOIN users u ON u.id=m.user_id AND u.system_role='BUYER' WHERE m.organization_id=o.id
@@ -36,7 +38,10 @@ export async function createOrderInvoice(database: Database, orderId: string) {
       [orderId],
     ),
     database.query<{ product_name_snapshot: string; quantity_cases: number; case_price_cents: number | null; hdcp_tax_cents: number; selling_unit: string }>(
-      "SELECT product_name_snapshot,quantity_cases,case_price_cents,hdcp_tax_cents,COALESCE(product_snapshot_json->>'sellingUnit','CASE') AS selling_unit FROM order_request_items WHERE order_request_id=$1 ORDER BY created_at",
+      `SELECT product_name_snapshot,quantity_cases,case_price_cents,hdcp_tax_cents,
+              COALESCE(product_snapshot_json->>'sellingUnit','CASE') AS selling_unit
+         FROM order_request_items WHERE order_request_id=$1
+        ORDER BY (product_snapshot_json->>'linePosition')::int NULLS LAST,created_at,id`,
       [orderId],
     ),
   ]);
@@ -62,6 +67,9 @@ export async function createOrderInvoice(database: Database, orderId: string) {
     estimatedTotalCents: order.estimated_total_cents, subtotalCents: order.subtotal_cents,
     hdcpTaxCents: order.hdcp_tax_cents, salesTaxCents: order.sales_tax_cents,
     shippingCents: order.shipping_cents, amountPaidCents: order.amount_paid_cents,
+    invoiceFee: order.invoice_fee_name && order.invoice_fee_cents > 0
+      ? { name: order.invoice_fee_name, cents: order.invoice_fee_cents }
+      : undefined,
     amountRefundedCents: order.amount_refunded_cents, address,
     shippingAddress: order.fulfillment_method === "SHIP" && order.shipping_address_json
       ? shippingAddressLines(order.shipping_address_json)

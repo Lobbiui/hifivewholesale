@@ -7,6 +7,7 @@ import { queueAndSendEmail } from "@/lib/server/email";
 import { issueInvoiceNumber } from "@/lib/server/invoice-number";
 import { publicSiteOrigin } from "@/lib/server/public-origin";
 import { canIssueDeliveryInvoice, type DeliveryInvoiceCandidate } from "@/lib/delivery-quote";
+import { invoiceFeeCents, invoiceFeeSchema, MAX_INVOICE_TOTAL_CENTS } from "@/lib/invoice-fee";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,6 +16,7 @@ const input = z.object({
   orderId: z.string().min(1).max(200),
   shippingCents: z.number().int().min(0).max(10_000_000),
   notes: z.string().trim().max(4000).default(""),
+  invoiceFee: invoiceFeeSchema.nullable().optional(),
 }).strict();
 
 type IssuedInvoice = {
@@ -35,16 +37,18 @@ export async function POST(request: Request) {
   const parsed = input.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
     return NextResponse.json(
-      { ok: false, message: "Enter a valid fulfillment charge." },
+      { ok: false, message: "Review the fulfillment charge and invoice fee." },
       { status: 422 },
     );
   }
 
   const database = await getDatabase();
   const issued = await database.transaction(async (transaction) => {
-    const candidate = await transaction.query<DeliveryInvoiceCandidate>(
+    const candidate = await transaction.query<DeliveryInvoiceCandidate & {
+      subtotal_cents: number; hdcp_tax_cents: number; sales_tax_cents: number;
+    }>(
       `SELECT fulfillment_method AS "fulfillmentMethod", order_source AS "orderSource",
-              payment_status AS "paymentStatus", state
+              payment_status AS "paymentStatus", state, subtotal_cents, hdcp_tax_cents, sales_tax_cents
          FROM order_requests
         WHERE id=$1
         FOR UPDATE`,
@@ -52,6 +56,11 @@ export async function POST(request: Request) {
     );
     const order = candidate.rows[0];
     if (!order || !canIssueDeliveryInvoice(order)) return null;
+    const { shippingCents, invoiceFee = null } = parsed.data;
+    const baseCents = order.subtotal_cents + order.hdcp_tax_cents + order.sales_tax_cents + shippingCents;
+    const feeCents = invoiceFeeCents(baseCents, invoiceFee);
+    const totalCents = baseCents + feeCents;
+    if (totalCents > MAX_INVOICE_TOTAL_CENTS) return "invalid-total" as const;
     const ship = order.fulfillmentMethod === "SHIP";
     const chargeLabel = ship ? "shipping" : "delivery";
     const invoiceNumber = await issueInvoiceNumber(transaction);
@@ -59,14 +68,15 @@ export async function POST(request: Request) {
       `UPDATE order_requests
           SET order_source='MANUAL_INVOICE',created_by_user_id=$2,
               state='READY_FOR_CHECKOUT',shipping_cents=$3,
-              estimated_total_cents=subtotal_cents+hdcp_tax_cents+sales_tax_cents+$3,
+              estimated_total_cents=$6,invoice_fee_name=$7,invoice_fee_rate_bps=$8,invoice_fee_cents=$9,
               pricing_pending=FALSE,payment_status='UNPAID',payment_provider='AUTHORIZE_NET',
               invoice_status='ISSUED',invoice_issued_at=CURRENT_TIMESTAMP,
               invoice_expires_at=CURRENT_TIMESTAMP+INTERVAL '30 days',
               invoice_notes=NULLIF($4,''),invoice_number=$5,updated_at=CURRENT_TIMESTAMP
         WHERE id=$1
       RETURNING id,order_number,invoice_number,contact_email,organization_id,estimated_total_cents`,
-      [parsed.data.orderId, admin.id, parsed.data.shippingCents, parsed.data.notes, invoiceNumber],
+      [parsed.data.orderId, admin.id, shippingCents, parsed.data.notes, invoiceNumber,
+        totalCents, invoiceFee?.name ?? null, invoiceFee?.rateBps ?? 0, feeCents],
     );
     const invoice = updated.rows[0];
     if (!invoice) return null;
@@ -77,7 +87,9 @@ export async function POST(request: Request) {
       [randomUUID(), admin.id, invoice.organization_id,
         ship ? "SHIP_INVOICE_ISSUED" : "DELIVERY_INVOICE_ISSUED", invoice.id, {
         invoiceNumber: invoice.invoice_number,
-        shippingCents: parsed.data.shippingCents,
+        shippingCents,
+        invoiceFee,
+        invoiceFeeCents: feeCents,
         totalCents: invoice.estimated_total_cents,
       }],
     );
@@ -100,6 +112,8 @@ export async function POST(request: Request) {
       { status: 409 },
     );
   }
+  if (issued === "invalid-total")
+    return NextResponse.json({ ok: false, message: "The invoice total is above the supported amount." }, { status: 422 });
   return NextResponse.json(
     {
       ok: true,
