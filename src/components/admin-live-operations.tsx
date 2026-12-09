@@ -96,6 +96,7 @@ function DeliveryInvoiceIssuer({row,reload}:{row:Row;reload:()=>Promise<void>}){
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           orderId: row.id, shippingCents, notes: form.get("invoiceNotes"),
+          customerInvoiceNotes: form.get("customerInvoiceNotes"),
           invoiceFee: invoiceFee && { name: invoiceFee.name, rateBps: Math.round(Number(invoiceFee.ratePercent) * 100) },
         }),
       });
@@ -125,7 +126,8 @@ function DeliveryInvoiceIssuer({row,reload}:{row:Row;reload:()=>Promise<void>}){
     {notice && <div className="gate-message" role="status">{notice}</div>}
     {eligible && <form className="delivery-invoice-form" onSubmit={submit}>
       <label>Customer {chargeLabel} charge ($)<input name="fulfillmentCharge" type="number" min="0" max="100000" step="0.01" required placeholder="0.00" /></label>
-      <label>Invoice note <small>(optional)</small><textarea name="invoiceNotes" maxLength={4000} placeholder="Timing or customer-facing terms" /></label>
+      <label>Notes to customer<textarea name="customerInvoiceNotes" maxLength={4000} placeholder="Appears on the invoice PDF" /></label>
+      <label className="full-field">Internal invoice notes<textarea name="invoiceNotes" maxLength={4000} /></label>
       <InvoiceFeeFields value={invoiceFee} onChange={setInvoiceFee} />
       <button className="admin-button primary" disabled={busy}><Truck />{busy ? "Issuing…" : "Issue final invoice"}</button>
     </form>}

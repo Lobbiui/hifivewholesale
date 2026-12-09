@@ -1,3 +1,8 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { deflateSync } from "node:zlib";
+import sharp from "sharp";
+
 type InvoiceItem = {
   name: string;
   quantityCases: number;
@@ -31,11 +36,26 @@ export type InvoicePdfData = {
   paymentTerms: string;
   address: string[];
   shippingAddress?: string[];
+  customerNotes?: string | null;
   items: InvoiceItem[];
 };
 
 const PAGE_WIDTH = 612;
 const PAGE_HEIGHT = 792;
+const ORIGINAL_LOGO_PATH = join(process.cwd(), "public", "images", "hifive-logo.png");
+
+async function loadOriginalLogo() {
+  const source = await readFile(ORIGINAL_LOGO_PATH);
+  const { data, info } = await sharp(source)
+    .flatten({ background: "#ffffff" })
+    .toColourspace("srgb")
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  return { width: info.width, height: info.height, bytes: deflateSync(data) };
+}
+
+let originalLogo: ReturnType<typeof loadOriginalLogo> | undefined;
 
 function safeText(value: string) {
   return value
@@ -100,20 +120,13 @@ function textCommand(
   return `${color} rg BT /${bold ? "F2" : "F1"} ${size} Tf 1 0 0 1 ${x} ${y} Tm (${safeText(value)}) Tj ET`;
 }
 
-function pageHeader(commands: string[], title: string, subtitle: string) {
-  commands.push("0.13 0.07 0.18 rg 0 704 612 88 re f");
-  commands.push(textCommand("HiFive Supply", 42, 754, 22, true, "1 1 1"));
-  commands.push(textCommand(title, 42, 730, 11, true, "0.82 0.65 1"));
-  commands.push(
-    textCommand(
-      subtitle,
-      Math.max(390, 570 - subtitle.length * 4.4),
-      738,
-      8,
-      false,
-      "1 1 1",
-    ),
-  );
+function pageHeader(commands: string[], orderNumber: string, section?: string) {
+  const invoiceLabel = `Invoice #${orderNumber}`;
+  const rightSide = 570 - invoiceLabel.length * 10.4;
+  commands.push("q 76 0 0 76 42 704 cm /Logo Do Q");
+  commands.push(textCommand(invoiceLabel, rightSide, 738, 20, true));
+  if (section) commands.push(textCommand(section, rightSide, 719, 9));
+  commands.push("0.82 G 42 698 m 570 698 l S");
 }
 
 function tableHeader(commands: string[], y: number) {
@@ -125,21 +138,23 @@ function tableHeader(commands: string[], y: number) {
   return y - 28;
 }
 
-function buildPageObjects(pageStreams: string[]) {
+function buildPageObjects(pageStreams: string[], logo: Awaited<ReturnType<typeof loadOriginalLogo>>) {
   const fontNormalId = 3;
   const fontBoldId = 4;
-  const firstPageId = 5;
+  const logoId = 5;
+  const firstPageId = 6;
   const pageIds = pageStreams.map((_, index) => firstPageId + index * 2);
   const objects: string[] = [];
   objects[1] = "<< /Type /Catalog /Pages 2 0 R >>";
   objects[2] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pageIds.length} >>`;
   objects[fontNormalId] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
   objects[fontBoldId] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>";
+  objects[logoId] = `<< /Type /XObject /Subtype /Image /Width ${logo.width} /Height ${logo.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length ${logo.bytes.length} >>\nstream\n${logo.bytes.toString("latin1")}\nendstream`;
   pageStreams.forEach((stream, index) => {
     const pageId = pageIds[index];
     const contentId = pageId + 1;
     const streamLength = Buffer.byteLength(stream, "ascii");
-    objects[pageId] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_WIDTH} ${PAGE_HEIGHT}] /Resources << /Font << /F1 ${fontNormalId} 0 R /F2 ${fontBoldId} 0 R >> >> /Contents ${contentId} 0 R >>`;
+    objects[pageId] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_WIDTH} ${PAGE_HEIGHT}] /Resources << /Font << /F1 ${fontNormalId} 0 R /F2 ${fontBoldId} 0 R >> /XObject << /Logo ${logoId} 0 R >> >> /Contents ${contentId} 0 R >>`;
     objects[contentId] = `<< /Length ${streamLength} >>\nstream\n${stream}\nendstream`;
   });
 
@@ -158,11 +173,15 @@ function buildPageObjects(pageStreams: string[]) {
   return Buffer.from(pdf, "binary");
 }
 
-export function generateInvoicePdf(invoice: InvoicePdfData) {
+export async function generateInvoicePdf(invoice: InvoicePdfData) {
   const pages: string[][] = [[]];
-  let pageIndex = 0;
-  let commands = pages[pageIndex];
-  pageHeader(commands, "CUSTOMER INVOICE", invoice.orderNumber);
+  let commands = pages[0];
+  pageHeader(commands, invoice.orderNumber);
+  const addPage = (section: string) => {
+    commands = [];
+    pages.push(commands);
+    pageHeader(commands, invoice.orderNumber, section);
+  };
 
   commands.push(textCommand("BILL TO", 42, 670, 8, true, "0.45 0.22 0.70"));
   commands.push(textCommand(invoice.companyName, 42, 650, 13, true));
@@ -204,10 +223,7 @@ export function generateInvoicePdf(invoice: InvoicePdfData) {
     );
     const rowHeight = Math.max(30, nameLines.length * 12 + 12);
     if (y - rowHeight < 92) {
-      pageIndex += 1;
-      pages.push([]);
-      commands = pages[pageIndex];
-      pageHeader(commands, "INVOICE CONTINUED", invoice.orderNumber);
+      addPage("Items continued");
       y = tableHeader(commands, 670);
     }
     nameLines.forEach((line, index) => {
@@ -253,11 +269,8 @@ export function generateInvoicePdf(invoice: InvoicePdfData) {
   ];
   const totalRows = totals.map(([label, value]) => ({ lines: wrap(label, 23), value }));
   const totalsHeight = totalRows.reduce((height, row) => height + 22 + (row.lines.length - 1) * 11, 0);
-  if (y < 72 + totalsHeight) {
-    pageIndex += 1;
-    pages.push([]);
-    commands = pages[pageIndex];
-    pageHeader(commands, "INVOICE TOTALS", invoice.orderNumber);
+  if (y < 94 + totalsHeight) {
+    addPage("Invoice totals");
     y = 650;
   }
   let totalY = y - 18;
@@ -283,8 +296,31 @@ export function generateInvoicePdf(invoice: InvoicePdfData) {
   if (invoice.cardFeeRateBps > 0) {
     commands.push(textCommand(
       `Eligible credit-card payments may include a fee of up to ${(invoice.cardFeeRateBps / 100).toFixed(2)}%.`,
-      42,y - 26 - totals.length * 22,8,false,"0.35 0.31 0.39",
+      42,totalY - 2,8,false,"0.35 0.31 0.39",
     ));
+    totalY -= 16;
+  }
+
+  const notes = invoice.customerNotes?.trim();
+  if (notes) {
+    let notesY = totalY - 8;
+    if (notesY < 92) {
+      addPage("Invoice notes");
+      notesY = 670;
+    }
+    commands.push(textCommand("Notes to customer", 42, notesY, 11, true));
+    notesY -= 18;
+    const lines = notes.split(/\r\n|\r|\n/).flatMap((paragraph) => wrap(paragraph, 60));
+    for (const line of lines) {
+      if (notesY < 62) {
+        addPage("Invoice notes");
+        notesY = 670;
+        commands.push(textCommand("Notes to customer (continued)", 42, notesY, 11, true));
+        notesY -= 18;
+      }
+      if (line) commands.push(textCommand(line, 42, notesY, 9));
+      notesY -= 13;
+    }
   }
 
   pages.forEach((page, index) => {
@@ -302,5 +338,6 @@ export function generateInvoicePdf(invoice: InvoicePdfData) {
     );
   });
 
-  return buildPageObjects(pages.map((page) => page.join("\n")));
+  originalLogo ??= loadOriginalLogo();
+  return buildPageObjects(pages.map((page) => page.join("\n")), await originalLogo);
 }
