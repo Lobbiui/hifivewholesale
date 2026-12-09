@@ -16,6 +16,7 @@ const input = z.object({
   orderId: z.string().min(1).max(200),
   shippingCents: z.number().int().min(0).max(10_000_000),
   notes: z.string().trim().max(4000).default(""),
+  customerInvoiceNotes: z.string().trim().max(4000).default(""),
   invoiceFee: invoiceFeeSchema.nullable().optional(),
 }).strict();
 
@@ -72,11 +73,12 @@ export async function POST(request: Request) {
               pricing_pending=FALSE,payment_status='UNPAID',payment_provider='AUTHORIZE_NET',
               invoice_status='ISSUED',invoice_issued_at=CURRENT_TIMESTAMP,
               invoice_expires_at=CURRENT_TIMESTAMP+INTERVAL '30 days',
-              invoice_notes=NULLIF($4,''),invoice_number=$5,updated_at=CURRENT_TIMESTAMP
+              invoice_notes=NULLIF($4,''),customer_invoice_notes=NULLIF($10,''),
+              invoice_number=$5,updated_at=CURRENT_TIMESTAMP
         WHERE id=$1
       RETURNING id,order_number,invoice_number,contact_email,organization_id,estimated_total_cents`,
       [parsed.data.orderId, admin.id, shippingCents, parsed.data.notes, invoiceNumber,
-        totalCents, invoiceFee?.name ?? null, invoiceFee?.rateBps ?? 0, feeCents],
+        totalCents, invoiceFee?.name ?? null, invoiceFee?.rateBps ?? 0, feeCents, parsed.data.customerInvoiceNotes],
     );
     const invoice = updated.rows[0];
     if (!invoice) return null;

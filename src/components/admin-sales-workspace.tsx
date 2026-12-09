@@ -67,6 +67,7 @@ export function AdminSalesWorkspace() {
   const [purchaseOrder, setPurchaseOrder] = useState("");
   const [shipping, setShipping] = useState("0");
   const [notes, setNotes] = useState("");
+  const [customerInvoiceNotes, setCustomerInvoiceNotes] = useState("");
   const [paymentTerms, setPaymentTerms] = useState("DUE_IN_FULL");
   const [cardFeeRate, setCardFeeRate] = useState("");
   const [invoiceFee, setInvoiceFee] = useState<InvoiceFeeFieldsValue | null>(null);
@@ -141,6 +142,7 @@ export function AdminSalesWorkspace() {
           fulfillmentMethod: form.get("fulfillmentMethod"),
           purchaseOrder: form.get("purchaseOrder"),
           notes: form.get("notes"),
+          customerInvoiceNotes: form.get("customerInvoiceNotes"),
           shippingCents: Math.round(Number(form.get("shipping") || 0) * 100),
           paymentTerms,
           cardFeeRatePercent: Number(cardFeeRate || 0),
@@ -191,6 +193,7 @@ export function AdminSalesWorkspace() {
     setPurchaseOrder("");
     setShipping("0");
     setNotes("");
+    setCustomerInvoiceNotes("");
     setPaymentTerms("DUE_IN_FULL");
     setCardFeeRate(data.cardFeeChargingEnabled ? "3" : "0");
     setInvoiceFee(null);
@@ -207,6 +210,7 @@ export function AdminSalesWorkspace() {
     setPurchaseOrder(text(row.purchase_order_number));
     setShipping((number(row.shipping_cents) / 100).toFixed(2));
     setNotes(text(row.invoice_notes));
+    setCustomerInvoiceNotes(text(row.customer_invoice_notes));
     setPaymentTerms(text(row.payment_terms) || "DUE_IN_FULL");
     setCardFeeRate((number(row.card_fee_rate_bps) / 100).toFixed(2));
     setInvoiceFee(row.invoice_fee_name ? {
@@ -378,7 +382,12 @@ export function AdminSalesWorkspace() {
             if (value) setCardFeeRate("0");
           }} />}
           <label className="full-field">
-            Invoice notes
+            Notes to customer
+            <textarea name="customerInvoiceNotes" rows={3} maxLength={4000} value={customerInvoiceNotes}
+              onChange={(event) => setCustomerInvoiceNotes(event.target.value)} placeholder="Appears on the invoice PDF" />
+          </label>
+          <label className="full-field">
+            Internal invoice notes
             <textarea name="notes" rows={3} maxLength={4000} value={notes} onChange={(event) => setNotes(event.target.value)} />
           </label>
         </div>

@@ -14,6 +14,7 @@ type InvoiceOrder = {
   city: string | null; region: string | null; postal_code: string | null;
   shipping_address_json: ShippingAddress | null;
   invoice_fee_name: string | null; invoice_fee_cents: number;
+  customer_invoice_notes: string | null;
 };
 
 export async function createOrderInvoice(database: Database, orderId: string) {
@@ -27,7 +28,7 @@ export async function createOrderInvoice(database: Database, orderId: string) {
               r.card_fee_rate_bps,r.card_fee_paid_cents,o.display_name AS company_name,
               owner.display_name AS contact_name,location.line1,location.line2,location.city,
               location.region,location.postal_code,r.shipping_address_json,
-              r.invoice_fee_name,r.invoice_fee_cents
+              r.invoice_fee_name,r.invoice_fee_cents,r.customer_invoice_notes
          FROM order_requests r JOIN organizations o ON o.id=r.organization_id
          LEFT JOIN LATERAL (SELECT u.display_name FROM organization_memberships m
            JOIN users u ON u.id=m.user_id AND u.system_role='BUYER' WHERE m.organization_id=o.id
@@ -56,7 +57,7 @@ export async function createOrderInvoice(database: Database, orderId: string) {
     [order.city, order.region].filter(Boolean).join(", ") + (order.postal_code ? ` ${order.postal_code}` : "")]
     .filter((line): line is string => Boolean(line?.trim()));
   const displayNumber = order.invoice_number ?? order.order_number;
-  const pdf = generateInvoicePdf({
+  const pdf = await generateInvoicePdf({
     orderNumber: displayNumber, submittedAt, expiresAt,
     dueAt: order.payment_due_at ? new Date(order.payment_due_at) : submittedAt,
     paymentTerms: order.payment_terms, cardFeeRateBps: order.card_fee_rate_bps,
@@ -71,6 +72,7 @@ export async function createOrderInvoice(database: Database, orderId: string) {
       ? { name: order.invoice_fee_name, cents: order.invoice_fee_cents }
       : undefined,
     amountRefundedCents: order.amount_refunded_cents, address,
+    customerNotes: order.customer_invoice_notes,
     shippingAddress: order.fulfillment_method === "SHIP" && order.shipping_address_json
       ? shippingAddressLines(order.shipping_address_json)
       : undefined,

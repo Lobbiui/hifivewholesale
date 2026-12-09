@@ -42,6 +42,7 @@ const invoiceFields = {
   fulfillmentMethod: z.enum(["PICKUP", "DELIVERY", "SHIP"]),
   purchaseOrder: z.string().trim().max(120).default(""),
   notes: z.string().trim().max(4000).default(""),
+  customerInvoiceNotes: z.string().trim().max(4000).optional(),
   shippingCents: z.number().int().min(0).max(10_000_000).default(0),
   paymentTerms: z.enum(paymentTerms).default("DUE_IN_FULL"),
   cardFeeRatePercent: z.number().min(0).max(3).default(0),
@@ -104,7 +105,7 @@ export async function GET() {
         ),
     database.query(
       `SELECT r.id,r.order_number,r.invoice_number,r.organization_id,r.sales_rep_user_id,r.fulfillment_method,
-              r.purchase_order_number,r.shipping_cents,r.invoice_notes,
+              r.purchase_order_number,r.shipping_cents,r.invoice_notes,r.customer_invoice_notes,
               r.invoice_status,r.invoice_issued_at,r.invoice_expires_at,r.payment_due_at,
               r.payment_terms,r.deposit_percent_bps,r.minimum_installment_percent_bps,
               r.card_fee_rate_bps,r.card_fee_paid_cents,r.amount_paid_cents,
@@ -304,6 +305,7 @@ export async function POST(request: Request) {
         shipping_cents: number;
         estimated_total_cents: number;
         invoice_notes: string | null;
+        customer_invoice_notes: string | null;
         payment_terms: string;
         card_fee_rate_bps: number;
         sales_tax_cents: number;
@@ -312,7 +314,7 @@ export async function POST(request: Request) {
         invoice_fee_cents: number;
       }>(
         `SELECT order_number,invoice_number,organization_id,sales_rep_user_id,fulfillment_method,
-                purchase_order_number,shipping_cents,estimated_total_cents,invoice_notes,
+                purchase_order_number,shipping_cents,estimated_total_cents,invoice_notes,customer_invoice_notes,
                 payment_terms,card_fee_rate_bps,sales_tax_cents,
                 invoice_fee_name,invoice_fee_rate_bps,invoice_fee_cents
            FROM order_requests
@@ -324,6 +326,7 @@ export async function POST(request: Request) {
       );
       const prior = existing.rows[0];
       if (!prior) return null;
+      const customerInvoiceNotes = data.customerInvoiceNotes ?? prior.customer_invoice_notes ?? "";
       const pendingPayment = await transaction.query(
         "SELECT 1 FROM payment_transactions WHERE order_request_id=$1 AND status='PENDING' LIMIT 1",
         [data.id],
@@ -348,6 +351,7 @@ export async function POST(request: Request) {
            invoice_notes=NULLIF($12,''),commission_rate_bps=$13,commission_earned_cents=0,
            payment_terms=$14,deposit_percent_bps=$15,minimum_installment_percent_bps=$16,
            card_fee_rate_bps=$17,invoice_fee_name=$18,invoice_fee_rate_bps=$19,invoice_fee_cents=$20,
+           customer_invoice_notes=NULLIF($21,''),
            payment_due_at=invoice_issued_at+CASE WHEN $14='NET_15' THEN INTERVAL '15 days' ELSE INTERVAL '0 days' END,
            updated_at=CURRENT_TIMESTAMP
          WHERE id=$1`,
@@ -355,7 +359,7 @@ export async function POST(request: Request) {
           customer.rows[0].email, data.purchaseOrder, subtotalCents, hdcpTaxCents,
           data.shippingCents,totalCents,salesRepId,data.notes,commissionRateBps,
           data.paymentTerms,depositPercentBps,minimumInstallmentPercentBps,cardFeeRateBps,
-          fee?.name ?? null,fee?.rateBps ?? 0,feeCents],
+          fee?.name ?? null,fee?.rateBps ?? 0,feeCents,customerInvoiceNotes],
       );
       await replaceInvoiceItems(transaction, data.id, priced);
       await transaction.query(
@@ -363,7 +367,8 @@ export async function POST(request: Request) {
          VALUES ($1,$2,$3,'MANUAL_INVOICE_UPDATED','ORDER_REQUEST',$4,$5,$6)`,
         [randomUUID(), staff.id, data.customerId, data.id, prior,
           { orderNumber: prior.order_number, totalCents, salesRepId, fulfillmentMethod: data.fulfillmentMethod,
-            itemCount: priced.length,paymentTerms:data.paymentTerms,cardFeeRateBps,invoiceFee:fee,invoiceFeeCents:feeCents }],
+            itemCount: priced.length,paymentTerms:data.paymentTerms,cardFeeRateBps,invoiceFee:fee,invoiceFeeCents:feeCents,
+            customerInvoiceNotes }],
       );
       const displayNumber = prior.invoice_number ?? prior.order_number;
       const notification = await queueAndSendEmail(transaction, {
@@ -397,24 +402,25 @@ export async function POST(request: Request) {
          pricing_pending,idempotency_key,payment_status,payment_provider,order_source,created_by_user_id,
          sales_rep_user_id,invoice_status,invoice_issued_at,invoice_expires_at,invoice_notes,commission_rate_bps,
          payment_terms,payment_due_at,deposit_percent_bps,minimum_installment_percent_bps,card_fee_rate_bps,
-         invoice_fee_name,invoice_fee_rate_bps,invoice_fee_cents
+         invoice_fee_name,invoice_fee_rate_bps,invoice_fee_cents,customer_invoice_notes
        ) VALUES ($1,$2,$3,$4,$5,'READY_FOR_CHECKOUT',$6,$7,NULLIF($8,''),$9,$10,$11,$12,FALSE,$13,
          'UNPAID','AUTHORIZE_NET','MANUAL_INVOICE',$14,$15,'ISSUED',CURRENT_TIMESTAMP,
          CURRENT_TIMESTAMP+INTERVAL '30 days',NULLIF($16,''),$17,$18,
          CURRENT_TIMESTAMP+CASE WHEN $18='NET_15' THEN INTERVAL '15 days' ELSE INTERVAL '0 days' END,
-         $19,$20,$21,$22,$23,$24)`,
+         $19,$20,$21,$22,$23,$24,NULLIF($25,''))`,
       [id, orderNumber, invoiceNumber, data.customerId, customer.rows[0].buyer_user_id, data.fulfillmentMethod,
         customer.rows[0].email, data.purchaseOrder, subtotalCents, hdcpTaxCents, data.shippingCents,
         totalCents, randomUUID(), staff.id, salesRepId, data.notes, commissionRateBps,
         data.paymentTerms,depositPercentBps,minimumInstallmentPercentBps,cardFeeRateBps,
-        fee?.name ?? null,fee?.rateBps ?? 0,feeCents],
+        fee?.name ?? null,fee?.rateBps ?? 0,feeCents,data.customerInvoiceNotes ?? ""],
     );
     await insertInvoiceItems(transaction, id, priced);
     await transaction.query(
       `INSERT INTO audit_events (id,actor_user_id,organization_id,action,aggregate_type,aggregate_id,after_json)
        VALUES ($1,$2,$3,'MANUAL_INVOICE_ISSUED','ORDER_REQUEST',$4,$5)`,
       [randomUUID(), staff.id, data.customerId, id, { orderNumber, invoiceNumber, totalCents, salesRepId,
-        paymentTerms:data.paymentTerms,cardFeeRateBps,invoiceFee:fee,invoiceFeeCents:feeCents }],
+        paymentTerms:data.paymentTerms,cardFeeRateBps,invoiceFee:fee,invoiceFeeCents:feeCents,
+        customerInvoiceNotes: data.customerInvoiceNotes ?? "" }],
     );
     const notification = await queueAndSendEmail(transaction, {
       templateKey: "manual_invoice_issued",
