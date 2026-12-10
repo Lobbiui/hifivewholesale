@@ -5,7 +5,7 @@ import { hasValidRequestOrigin } from "@/lib/server/admin-auth";
 import { getBuyerIdentity } from "@/lib/server/buyer-auth";
 import { getDatabase } from "@/lib/server/database";
 import { getStorefrontProductsByIds } from "@/lib/server/catalog";
-import { priceRequestedCatalogItems } from "@/lib/server/order-pricing";
+import { priceRequestedCatalogItems, stockIssue } from "@/lib/server/order-pricing";
 import { buyerFulfillmentMethods, pickupAuthorizationError } from "@/lib/pickup-policy";
 import { shippingAddressSchema } from "@/lib/order-shipping-address";
 
@@ -134,19 +134,24 @@ export async function POST(request: Request) {
       { status: 422 },
     );
 
+  const database = await getDatabase();
+  const existingOrderQuery =
+    "SELECT id, order_number, state, fulfillment_method, estimated_total_cents, pricing_pending, submitted_at FROM order_requests WHERE idempotency_key = $1 AND buyer_user_id = $2";
+  const existingOrderParams = [parsed.data.idempotencyKey, buyer.id];
+  const existingOrder = await database.query<OrderRequestRow>(existingOrderQuery, existingOrderParams);
+  if (existingOrder.rows[0])
+    return NextResponse.json({ ok: true, order: serializeOrder(existingOrder.rows[0]) }, { status: 201 });
+
   const products = await getStorefrontProductsByIds(
     parsed.data.items.map((item) => item.id),
   );
   const pricing = priceRequestedCatalogItems(products, parsed.data.items);
   const requested = pricing.items;
-  if (requested.some((item) => !item.product))
+  const unavailable = stockIssue(requested);
+  if (unavailable)
     return NextResponse.json(
-      {
-        ok: false,
-        message:
-          "A selected product or flavor is no longer available. Review the cart and choose another option.",
-      },
-      { status: 422 },
+      { ok: false, message: `${unavailable} Review your cart before submitting.` },
+      { status: 409 },
     );
   if (parsed.data.method === "ship" && pricing.pricingPending)
     return NextResponse.json(
@@ -168,14 +173,7 @@ export async function POST(request: Request) {
       { status: 409 },
     );
 
-  const database = await getDatabase();
   const saved = await database.transaction(async (transaction) => {
-    const duplicate = await transaction.query<OrderRequestRow>(
-      "SELECT id, order_number, state, fulfillment_method, estimated_total_cents, pricing_pending, submitted_at FROM order_requests WHERE idempotency_key = $1 AND buyer_user_id = $2",
-      [parsed.data.idempotencyKey, buyer.id],
-    );
-    if (duplicate.rows[0]) return duplicate.rows[0];
-
     const id = `request_${randomUUID()}`;
     const orderNumber = `HF-${randomBytes(5).toString("hex").toUpperCase()}`;
     const pricingPending = pricing.pricingPending;
@@ -206,8 +204,8 @@ export async function POST(request: Request) {
     );
     if (!inserted.rows[0]) {
       const concurrent = await transaction.query<OrderRequestRow>(
-        "SELECT id, order_number, state, fulfillment_method, estimated_total_cents, pricing_pending, submitted_at FROM order_requests WHERE idempotency_key = $1 AND buyer_user_id = $2",
-        [parsed.data.idempotencyKey, buyer.id],
+        existingOrderQuery,
+        existingOrderParams,
       );
       return concurrent.rows[0] ?? null;
     }

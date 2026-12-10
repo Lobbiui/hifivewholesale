@@ -1222,7 +1222,7 @@ export function AdminCatalogManager() {
                     />
                   </label>
                   <label>
-                    On hand
+                    On hand (individual units)
                     <input
                       name="optionStock"
                       type="number"

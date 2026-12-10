@@ -203,9 +203,10 @@ export default function CheckoutPage() {
           message?: string;
           order?: { orderNumber: string; invoiceNumber?: string | null; paymentStatus: string };
           pricingChanged?: boolean;
+          inventoryChanged?: boolean;
         };
         if (!response.ok || !result.order) {
-          if (result.pricingChanged) {
+          if (result.pricingChanged || result.inventoryChanged) {
             await refresh();
             paymentAttemptKey.current = "";
           }
@@ -347,6 +348,7 @@ export default function CheckoutPage() {
                       onClick={() =>
                         setQuantity(item.cartKey, item.quantity + 1)
                       }
+                      disabled={item.quantity >= Math.min(999, item.availableQuantity ?? 0)}
                       aria-label={`Increase ${sellingUnitLabel(item.sellingUnit)} quantity`}
                     >
                       <Plus />

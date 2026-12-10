@@ -31,12 +31,12 @@ export function ProductDetail({
   product: Product;
   related: Product[];
 }) {
-  const [quantity, setQuantity] = useState(1);
+  const [requestedQuantity, setQuantity] = useState(1);
   const [added, setAdded] = useState(false);
   const [activeImage, setActiveImage] = useState(0);
   const [zoomed, setZoomed] = useState(false);
   const [selectedVariantId, setSelectedVariantId] = useState("");
-  const { add } = useCart();
+  const { add, items } = useCart();
   const hasOptions = Boolean(product.variants?.length);
   const selectedVariant = product.variants?.find(
     (variant) => variant.id === selectedVariantId,
@@ -54,6 +54,7 @@ export function ProductDetail({
         onSale: selectedVariant.onSale,
         unitsPerCase: selectedVariant.unitsPerCase,
         sellingUnit: selectedVariant.sellingUnit,
+        availableQuantity: selectedVariant.availableQuantity,
         hdcpTaxProfile: selectedVariant.hdcpTaxProfile,
         hdcpTaxValue: selectedVariant.hdcpTaxValue,
         images: selectedVariant.images?.length
@@ -62,8 +63,17 @@ export function ProductDetail({
         coa: selectedVariant.coa?.length ? selectedVariant.coa : product.coa,
       }
     : product;
+  const needsOption = hasOptions && !selectedVariant;
+  const available = selectedProduct.availableQuantity ?? 0;
+  const inCart = items.find(
+    (item) => item.cartKey === `${product.id}:${selectedVariant?.id ?? "default"}`,
+  )?.quantity ?? 0;
+  const remaining = Math.max(0, Math.min(available, 999) - inCart);
+  const quantity = Math.min(requestedQuantity, Math.max(remaining, 1));
+  const cannotAdd = needsOption || remaining === 0;
+  const unavailableLabel = available === 0 ? "Out of stock" : "Stock limit in cart";
   const addCases = () => {
-    if (hasOptions && !selectedVariant) return;
+    if (cannotAdd) return;
     add(selectedProduct, quantity, selectedVariant);
     setAdded(true);
     window.setTimeout(() => setAdded(false), 2200);
@@ -159,12 +169,14 @@ export function ProductDetail({
                   onChange={(event) => {
                     setSelectedVariantId(event.target.value);
                     setActiveImage(0);
+                    setQuantity(1);
+                    setAdded(false);
                   }}
                 >
                   <option value="">Product overview — choose an option</option>
                   {product.variants.map((variant) => (
                     <option key={variant.id} value={variant.id}>
-                      {variant.name}
+                      {variant.name}{variant.availableQuantity ? "" : " — Out of stock"}
                     </option>
                   ))}
                 </select>
@@ -214,18 +226,17 @@ export function ProductDetail({
                 </span>
               </div>
               <span className="stock-status">
-                {!hasOptions || selectedVariant ? <Check /> : null}
-                {hasOptions && !selectedVariant
-                  ? "Choose an option"
-                  : "Catalog ready"}
+                {!needsOption && available > 0 ? <Check /> : null}
+                {available === 0 ? "Out of stock" : needsOption ? "Choose an option" : "In stock"}
               </span>
             </div>
             <div className="purchase-controls">
               <div className="case-quantity">
                 <button
                   onClick={() =>
-                    setQuantity((current) => Math.max(1, current - 1))
+                    setQuantity(Math.max(1, quantity - 1))
                   }
+                  disabled={cannotAdd || quantity === 1}
                   aria-label={`Decrease ${sellingUnitLabel(selectedProduct.sellingUnit)} quantity`}
                 >
                   <Minus />
@@ -235,7 +246,8 @@ export function ProductDetail({
                   <small>{sellingUnitLabel(selectedProduct.sellingUnit, quantity)}</small>
                 </div>
                 <button
-                  onClick={() => setQuantity((current) => current + 1)}
+                  onClick={() => setQuantity(quantity + 1)}
+                  disabled={cannotAdd || quantity >= remaining}
                   aria-label={`Increase ${sellingUnitLabel(selectedProduct.sellingUnit)} quantity`}
                 >
                   <Plus />
@@ -248,9 +260,9 @@ export function ProductDetail({
                     : "button primary purchase-button"
                 }
                 onClick={addCases}
-                disabled={hasOptions && !selectedVariant}
+                disabled={cannotAdd}
               >
-                {hasOptions && !selectedVariant ? (
+                {needsOption && available > 0 ? (
                   <>
                     <ShoppingBag />
                     Choose a flavor / option
@@ -260,7 +272,7 @@ export function ProductDetail({
                     <Check />
                     Added to cart
                   </>
-                ) : (
+                ) : cannotAdd ? unavailableLabel : (
                   <>
                     <ShoppingBag />
                     Add {quantity} {sellingUnitLabel(selectedProduct.sellingUnit, quantity)}
@@ -343,9 +355,9 @@ export function ProductDetail({
         <button
           className={added ? "button primary added" : "button primary"}
           onClick={addCases}
-          disabled={hasOptions && !selectedVariant}
+          disabled={cannotAdd}
         >
-          {hasOptions && !selectedVariant ? (
+          {needsOption && available > 0 ? (
             <>
               <ShoppingBag />
               Choose option
@@ -355,7 +367,7 @@ export function ProductDetail({
               <Check />
               Added
             </>
-          ) : (
+          ) : cannotAdd ? unavailableLabel : (
             <>
               <ShoppingBag />
               Add {quantity} {sellingUnitLabel(selectedProduct.sellingUnit, quantity)}

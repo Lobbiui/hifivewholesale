@@ -24,6 +24,7 @@ export type Product = {
   hdcpTaxValue?: number;
   unitsPerCase?: number;
   sellingUnit?: SellingUnit;
+  availableQuantity?: number;
   color: string;
   accent: string;
   badge?: string;
@@ -39,6 +40,7 @@ export type ProductVariant = {
   name: string;
   unitsPerCase: number;
   sellingUnit?: SellingUnit;
+  availableQuantity?: number;
   price: number | null;
   casePrice: number | null;
   regularPrice?: number | null;
