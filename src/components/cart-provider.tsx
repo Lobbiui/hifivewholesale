@@ -30,6 +30,22 @@ type CartContextValue = {
   pricingPending: boolean;
   notice: string | null;
 };
+
+type CartResponse = {
+  items: CartItem[];
+  removedUnavailable?: number;
+  quantitiesReduced?: boolean;
+};
+
+function inventoryNotice(cart: CartResponse) {
+  const messages: string[] = [];
+  if (cart.removedUnavailable)
+    messages.push("Unavailable items were removed from your cart.");
+  if (cart.quantitiesReduced)
+    messages.push("Some quantities were reduced to match current stock.");
+  return messages.join(" ") || null;
+}
+
 const CartContext = createContext<CartContextValue | null>(null);
 
 export function CartProvider({ children }: { children: React.ReactNode }) {
@@ -40,16 +56,9 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const refresh = useCallback(async () => {
     const response = await fetch("/api/buyer/cart", { cache: "no-store" });
     if (!response.ok) return;
-    const result = (await response.json()) as {
-      items: CartItem[];
-      removedUnavailable?: number;
-    };
+    const result = (await response.json()) as CartResponse;
     setItems(result.items);
-    setNotice(
-      result.removedUnavailable
-        ? `${result.removedUnavailable} unavailable cart item${result.removedUnavailable === 1 ? " was" : "s were"} removed. Please choose another flavor if needed.`
-        : "Cart pricing was refreshed to the current catalog prices.",
-    );
+    setNotice(inventoryNotice(result));
     setAuthenticated(true);
   }, []);
   useEffect(() => {
@@ -58,16 +67,10 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       .then(async (response) => {
         if (!active) return;
         if (response.ok) {
-          const result = (await response.json()) as {
-            items: CartItem[];
-            removedUnavailable?: number;
-          };
+          const result = (await response.json()) as CartResponse;
+          if (!active) return;
           setItems(result.items);
-          setNotice(
-            result.removedUnavailable
-              ? `${result.removedUnavailable} unavailable cart item${result.removedUnavailable === 1 ? " was" : "s were"} removed. Please choose another flavor if needed.`
-              : null,
-          );
+          setNotice(inventoryNotice(result));
           setAuthenticated(true);
         }
       })
@@ -87,6 +90,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   }, []);
   useEffect(() => {
     if (!hydrated || !authenticated) return;
+    let active = true;
     const timer = window.setTimeout(() => {
       void fetch("/api/buyer/cart", {
         method: "PUT",
@@ -98,21 +102,34 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
             quantity,
           })),
         }),
-      });
+      }).then(async (response) => {
+        if (response.status !== 409) return;
+        const result = (await response.json()) as {
+          inventoryChanged?: boolean;
+          message?: string;
+        };
+        if (active && result.inventoryChanged && result.message)
+          setNotice(result.message);
+      }).catch(() => undefined);
     }, 150);
-    return () => window.clearTimeout(timer);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
   }, [authenticated, hydrated, items]);
   const add = (product: Product, quantity = 1, variant?: ProductVariant) =>
     setItems((current) => {
+      const available = Math.min(999, variant?.availableQuantity ?? product.availableQuantity ?? 0);
+      if (available < 1) return current;
       const variantId = variant?.id;
       const cartKey = `${product.id}:${variantId ?? "default"}`;
       return current.some((item) => item.cartKey === cartKey)
         ? current.map((item) =>
             item.cartKey === cartKey
-              ? { ...item, quantity: item.quantity + quantity }
+              ? { ...item, availableQuantity: available, quantity: Math.min(available, item.quantity + quantity) }
               : item,
           )
-        : [...current, { ...product, variantId, cartKey, quantity }];
+        : [...current, { ...product, availableQuantity: available, variantId, cartKey, quantity: Math.min(available, quantity) }];
     });
   const remove = (key: string) =>
     setItems((current) => current.filter((item) => item.cartKey !== key));
@@ -121,7 +138,9 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       quantity < 1
         ? current.filter((item) => item.cartKey !== key)
         : current.map((item) =>
-            item.cartKey === key ? { ...item, quantity } : item,
+            item.cartKey === key
+              ? { ...item, quantity: Math.min(999, item.availableQuantity ?? 0, quantity) }
+              : item,
           ),
     );
   const clear = () => setItems([]);

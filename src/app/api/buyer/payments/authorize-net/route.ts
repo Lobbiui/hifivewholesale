@@ -7,7 +7,7 @@ import { getBuyerIdentity } from "@/lib/server/buyer-auth";
 import { getStorefrontProductsByIds } from "@/lib/server/catalog";
 import { getDatabase, type Database } from "@/lib/server/database";
 import { issueInvoiceNumber } from "@/lib/server/invoice-number";
-import { priceRequestedCatalogItems } from "@/lib/server/order-pricing";
+import { priceRequestedCatalogItems, stockIssue } from "@/lib/server/order-pricing";
 import { buyerFulfillmentMethods, pickupAuthorizationError } from "@/lib/pickup-policy";
 
 export const runtime = "nodejs";
@@ -159,14 +159,15 @@ export async function POST(request: Request) {
   );
   const pricing = priceRequestedCatalogItems(products, parsed.data.items);
   const requested = pricing.items;
-  if (requested.some((item) => !item.product))
+  const unavailable = stockIssue(requested);
+  if (unavailable)
     return NextResponse.json(
       {
         ok: false,
-        message:
-          "A product or flavor is no longer available. Review the cart before paying.",
+        inventoryChanged: true,
+        message: `${unavailable} Review your cart before paying.`,
       },
-      { status: 422 },
+      { status: 409 },
     );
   if (requested.some((item) => item.product!.casePrice === null))
     return NextResponse.json(

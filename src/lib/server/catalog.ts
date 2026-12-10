@@ -23,6 +23,7 @@ type CatalogRow = {
   sale_ends_at: Date | string | null;
   units_per_case: number | null;
   selling_unit: SellingUnit;
+  on_hand_units: number;
   hdcp_tax_profile: HdcpTaxProfile;
   hdcp_tax_value: number | string;
   color: string;
@@ -47,6 +48,7 @@ const catalogQuery = `
          COALESCE(v.image_urls,'[]'::jsonb) AS variant_image_urls,
          COALESCE(v.coa_urls,'[]'::jsonb) AS variant_coa_urls,
          v.wholesale_price_cents, v.units_per_case, v.selling_unit,
+         COALESCE(stock.on_hand_units, 0)::int AS on_hand_units,
          sale.sale_price_cents, sale.starts_at AS sale_starts_at,
          sale.ends_at AS sale_ends_at,
          COALESCE(v.hdcp_tax_profile, p.hdcp_tax_profile) AS hdcp_tax_profile,
@@ -60,6 +62,13 @@ const catalogQuery = `
     FROM products p
     JOIN product_variants v ON v.product_id=p.id AND v.online_sellable=TRUE
     LEFT JOIN LATERAL (
+      SELECT s.on_hand_units
+        FROM inventory_snapshots s
+       WHERE s.location_id = 'loc_hifive_warehouse' AND s.product_variant_id = v.id
+       ORDER BY s.observed_at DESC, s.id DESC
+       LIMIT 1
+    ) stock ON TRUE
+    LEFT JOIN LATERAL (
       SELECT s.sale_price_cents,s.starts_at,s.ends_at
         FROM product_variant_sales s
        WHERE s.product_variant_id=v.id
@@ -70,18 +79,28 @@ const catalogQuery = `
        LIMIT 1
     ) sale ON TRUE
     LEFT JOIN product_catalog_details d ON d.product_id = p.id
-   WHERE p.status = 'PUBLISHED'
-   ORDER BY p.brand, p.name`;
+   WHERE p.status = 'PUBLISHED'`;
+
+async function loadStorefrontProducts(ids: string[] | null) {
+  const database = await getDatabase();
+  const result = await database.query<CatalogRow>(
+    `${catalogQuery}
+     AND ($1::text[] IS NULL OR p.id = ANY($1::text[]))
+     ORDER BY p.brand, p.name, v.created_at, v.id`,
+    [ids],
+  );
+  const grouped = new Map<string, CatalogRow[]>();
+  for (const row of result.rows) {
+    const variants = grouped.get(row.id);
+    if (variants) variants.push(row);
+    else grouped.set(row.id, [row]);
+  }
+  return [...grouped.values()].map((rows) => toProduct(rows[0], rows));
+}
 
 export async function getStorefrontProducts(): Promise<Product[]> {
   try {
-    const database = await getDatabase();
-    const result = await database.query<CatalogRow>(catalogQuery);
-    if (!result.rows.length) return [];
-    const grouped = new Map<string, CatalogRow[]>();
-    for (const row of result.rows)
-      grouped.set(row.id, [...(grouped.get(row.id) ?? []), row]);
-    return [...grouped.values()].map((rows) => toProduct(rows[0], rows));
+    return await loadStorefrontProducts(null);
   } catch {
     return fallbackCatalog;
   }
@@ -98,14 +117,19 @@ export async function getStorefrontProductsByIds(
   ids: string[],
 ): Promise<Product[]> {
   if (!ids.length) return [];
-  const products = await getStorefrontProducts();
-  const wanted = new Set(ids);
-  return products.filter((product) => wanted.has(product.id));
+  return loadStorefrontProducts(ids);
+}
+
+function availableQuantity(row: CatalogRow) {
+  const unitsPerSale = row.selling_unit === "UNIT" ? 1 : Math.max(1, row.units_per_case ?? 1);
+  return Math.max(0, Math.floor(row.on_hand_units / unitsPerSale));
 }
 
 function toProduct(row: CatalogRow, rows: CatalogRow[]): Product {
   const productImages = stringArray(row.image_urls);
-  const priceRow = rows.find((variant) => variant.sale_price_cents !== null) ?? row;
+  const sellableRows = rows.filter((variant) => availableQuantity(variant) > 0);
+  const priceRows = sellableRows.length ? sellableRows : rows;
+  const priceRow = priceRows.find((variant) => variant.sale_price_cents !== null) ?? priceRows[0];
   const effectivePriceCents =
     priceRow.sale_price_cents ?? priceRow.wholesale_price_cents;
   const unitPrice =
@@ -144,6 +168,7 @@ function toProduct(row: CatalogRow, rows: CatalogRow[]): Product {
     hdcpTaxValue: Number(priceRow.hdcp_tax_value),
     unitsPerCase: priceRow.units_per_case ?? 1,
     sellingUnit: priceRow.selling_unit,
+    availableQuantity: availableQuantity(priceRow),
     color: row.color,
     accent: row.accent,
     badge: priceRow.sale_price_cents !== null ? "Sale" : row.badge ?? undefined,
@@ -161,6 +186,7 @@ function toProduct(row: CatalogRow, rows: CatalogRow[]): Product {
         name: variant.variant_name,
         unitsPerCase: variant.units_per_case ?? 1,
         sellingUnit: variant.selling_unit,
+        availableQuantity: availableQuantity(variant),
         price:
           effectiveVariantPriceCents !== null && variant.units_per_case
             ? effectiveVariantPriceCents / 100 / variant.units_per_case

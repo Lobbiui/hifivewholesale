@@ -5,6 +5,7 @@ import { hasValidRequestOrigin } from "@/lib/server/admin-auth";
 import { getBuyerIdentity } from "@/lib/server/buyer-auth";
 import { getDatabase } from "@/lib/server/database";
 import { getStorefrontProductsByIds } from "@/lib/server/catalog";
+import { resolveRequestedCatalogItems, stockIssue } from "@/lib/server/order-pricing";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -39,49 +40,34 @@ export async function GET() {
       ORDER BY ci.created_at`,
     [buyer.id],
   );
-  const snapshots = result.rows.map((row) => ({
-    snapshot: row.product_snapshot_json as Record<string, unknown>,
-    quantity: row.quantity_cases,
-  }));
-  const productIds = snapshots
-    .map(({ snapshot }) => snapshot.id)
-    .filter((id): id is string => typeof id === "string");
-  const products = await getStorefrontProductsByIds(productIds);
-  const catalog = new Map(products.map((product) => [product.id, product]));
-  const items = snapshots.flatMap(({ snapshot, quantity }) => {
-    const id = typeof snapshot.id === "string" ? snapshot.id : "";
-    const variantId =
-      typeof snapshot.variantId === "string" ? snapshot.variantId : undefined;
-    const product = catalog.get(id);
-    const variant = variantId
-      ? product?.variants?.find((candidate) => candidate.id === variantId)
-      : product?.variants?.[0];
-    if (!product || !variant) return [];
-    return [
-      {
-        ...product,
-        variantId: variant.id,
-        cartKey: `${product.id}:${variant.id}`,
-        flavor: variant.name,
-        price: variant.price,
-        casePrice: variant.casePrice,
-        regularPrice: variant.regularPrice,
-        regularCasePrice: variant.regularCasePrice,
-        saleStartsAt: variant.saleStartsAt,
-        saleEndsAt: variant.saleEndsAt,
-        onSale: variant.onSale,
-        unitsPerCase: variant.unitsPerCase,
-        sellingUnit: variant.sellingUnit,
-        hdcpTaxProfile: variant.hdcpTaxProfile,
-        hdcpTaxValue: variant.hdcpTaxValue,
-        quantity,
-      },
-    ];
+  const snapshots = result.rows.map((row) => {
+    const snapshot = row.product_snapshot_json as Record<string, unknown> | null;
+    return {
+      id: typeof snapshot?.id === "string" ? snapshot.id : "",
+      variantId: typeof snapshot?.variantId === "string" ? snapshot.variantId : undefined,
+      quantity: row.quantity_cases,
+    };
   });
+  const products = await getStorefrontProductsByIds(snapshots.map(({ id }) => id));
+  const requested = resolveRequestedCatalogItems(products, snapshots);
+  const items = new Map<string, NonNullable<(typeof requested)[number]["product"]> & { quantity: number }>();
+  let removedUnavailable = 0;
+  let quantitiesReduced = false;
+  for (const { product, quantity } of requested) {
+    if (!product?.availableQuantity) {
+      removedUnavailable++;
+      continue;
+    }
+    const combined = (items.get(product.cartKey)?.quantity ?? 0) + quantity;
+    const adjusted = Math.min(combined, product.availableQuantity, 999);
+    quantitiesReduced ||= adjusted < combined;
+    items.set(product.cartKey, { ...product, quantity: adjusted });
+  }
   return NextResponse.json({
     ok: true,
-    items,
-    removedUnavailable: snapshots.length - items.length,
+    items: [...items.values()],
+    removedUnavailable,
+    quantitiesReduced,
   });
 }
 
@@ -101,50 +87,12 @@ export async function PUT(request: Request) {
   const products = await getStorefrontProductsByIds(
     parsed.data.items.map((item) => item.id),
   );
-  const catalog = new Map(products.map((product) => [product.id, product]));
-  const requested = parsed.data.items.map((item) => {
-    const product = catalog.get(item.id);
-    const variant = item.variantId
-      ? product?.variants?.find((candidate) => candidate.id === item.variantId)
-      : product?.variants?.[0];
-    return {
-      product:
-        product && variant
-          ? {
-              ...product,
-              variantId: variant.id,
-              cartKey: `${product.id}:${variant.id}`,
-              flavor: variant.name,
-              price: variant.price,
-              casePrice: variant.casePrice,
-              regularPrice: variant.regularPrice,
-              regularCasePrice: variant.regularCasePrice,
-              saleStartsAt: variant.saleStartsAt,
-              saleEndsAt: variant.saleEndsAt,
-              onSale: variant.onSale,
-              unitsPerCase: variant.unitsPerCase,
-              sellingUnit: variant.sellingUnit,
-              hdcpTaxProfile: variant.hdcpTaxProfile,
-              hdcpTaxValue: variant.hdcpTaxValue,
-            }
-          : product
-            ? {
-                ...product,
-                variantId: undefined,
-                cartKey: `${product.id}:default`,
-              }
-            : undefined,
-      quantity: item.quantity,
-    };
-  });
-  if (requested.some((item) => !item.product))
+  const requested = resolveRequestedCatalogItems(products, parsed.data.items);
+  const unavailable = stockIssue(requested);
+  if (unavailable)
     return NextResponse.json(
-      {
-        ok: false,
-        message:
-          "A cart item or flavor is no longer available. Remove it and choose another option.",
-      },
-      { status: 422 },
+      { ok: false, inventoryChanged: true, message: unavailable },
+      { status: 409 },
     );
 
   const database = await getDatabase();
