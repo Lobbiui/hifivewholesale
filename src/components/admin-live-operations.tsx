@@ -6,6 +6,7 @@ import { AdminSalesReports } from "@/components/admin-sales-reports";
 import { canIssueDeliveryInvoice, requiresFulfillmentQuote } from "@/lib/delivery-quote";
 import { shippingAddressLines, type ShippingAddress } from "@/lib/order-shipping-address";
 import { InvoiceFeeFields, type InvoiceFeeFieldsValue } from "@/components/invoice-fee-fields";
+import { RecordPaperCheck } from "@/components/record-paper-check";
 type Row=Record<string,unknown>;type Data={orders:Row[];customers:Row[];brands:Row[];loyalty:Row|null;promotions:Row[];blogs:Row[];distributors:Row[];tiers:Row[];markets:Row[];emails:Row[];contacts:Row[]};
 const empty:Data={orders:[],customers:[],brands:[],loyalty:null,promotions:[],blogs:[],distributors:[],tiers:[],markets:[],emails:[],contacts:[]};
 function useOperations(){const [data,setData]=useState<Data>(empty),[message,setMessage]=useState("Loading…");const load=useCallback(async()=>{const response=await fetch("/api/admin/operations",{cache:"no-store"});const result=await response.json() as Data;if(!response.ok)throw new Error();setData(result);setMessage("")},[]);useEffect(()=>{const initial=window.setTimeout(()=>void load().catch(()=>setMessage("Operational records could not be loaded.")),0);return()=>window.clearTimeout(initial)},[load]);const mutate=async(payload:Row)=>{const response=await fetch("/api/admin/operations",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});if(!response.ok){setMessage("The change could not be saved.");return false}setMessage("Saved.");await load();return true};return{data,message,mutate,load}}
@@ -39,28 +40,83 @@ function FragmentOrder({row,open,toggle,mutate,note,reload}:{row:Row;open:boolea
   </>
 }
 
-function PaymentManager({row,reload}:{row:Row;reload:()=>Promise<void>}){
-  const [notice,setNotice]=useState("");
-  const [busy,setBusy]=useState(false);
-  const paid=Number(row.amount_paid_cents??0),refunded=Number(row.amount_refunded_cents??0),remaining=Math.max(0,paid-refunded),status=text(row.payment_status)||"UNPAID";
-  const act=async(action:"VOID"|"REFUND")=>{
-    let amountCents:number|undefined;
-    if(action==="VOID"){
-      if(!window.confirm(`VOID the live Authorize.net transaction for ${text(row.order_number)}? Use this only before settlement.`))return;
-    }else{
-      const value=window.prompt(`Refund amount in dollars. Maximum ${(remaining/100).toFixed(2)}`,(remaining/100).toFixed(2));
-      if(value===null)return;amountCents=Math.round(Number(value)*100);
-      if(!Number.isFinite(amountCents)||amountCents<1||amountCents>remaining){setNotice("Enter a valid refund amount within the remaining balance.");return}
-      if(!window.confirm(`Submit a live refund of ${(amountCents/100).toLocaleString("en-US",{style:"currency",currency:"USD"})}?`))return;
-    }
-    setBusy(true);setNotice("");
-    const response=await fetch("/api/admin/payments",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action,orderId:row.id,...(amountCents?{amountCents}:{})})});
-    const result=await response.json() as {message?:string};setBusy(false);setNotice(result.message||"Payment action completed.");if(response.ok)await reload();
-  };
-  const transactions=Array.isArray(row.payment_transactions)?row.payment_transactions as Row[]:[];
-  return <section className="payment-manager"><div><span className="eyebrow">Authorize.net payment</span><h3>{status.replaceAll("_"," ")}</h3><p>{paid?`${money(paid)} charged · ${money(refunded)} returned · ${money(remaining)} remaining`:"No successful online charge is attached to this order."}</p><small>{text(row.payment_account_type)} {text(row.payment_masked_account)} {text(row.payment_provider_reference)?`· Transaction ${text(row.payment_provider_reference)}`:""}</small></div>{notice?<div className="gate-message">{notice}</div>:null}{transactions.length?<div className="payment-history">{transactions.map(item=><div key={text(item.id)}><span><b>{text(item.operation)}</b> · {money(item.amountCents)}<small>{date(item.createdAt)} · {text(item.message)}</small></span><span className="admin-pill">{text(item.status)}{text(item.transactionId)?` · ${text(item.transactionId)}`:""}</span></div>)}</div>:null}{remaining>0&&text(row.payment_provider_reference)?<div className="fulfillment-actions"><button type="button" className="admin-button danger" disabled={busy||status!=="PAID"} onClick={()=>void act("VOID")}>Void unsettled payment</button><button type="button" className="admin-button" disabled={busy||status==="VOIDED"} onClick={()=>void act("REFUND")}>Refund payment</button></div>:null}</section>
-}
+function PaymentManager({ row, reload }: { row: Row; reload: () => Promise<void> }) {
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const paid = Number(row.amount_paid_cents ?? 0);
+  const refunded = Number(row.amount_refunded_cents ?? 0);
+  const status = text(row.payment_status) || "UNPAID";
+  const transactions = Array.isArray(row.payment_transactions) ? row.payment_transactions as Row[] : [];
+  const charge = transactions.find(item =>
+    item.provider === "AUTHORIZE_NET" && item.operation === "CHARGE" &&
+    item.status === "APPROVED" && item.transactionId
+  );
+  const cardRefunded = charge ? transactions
+    .filter(item => item.referenceTransactionId === charge.transactionId &&
+      item.provider === "AUTHORIZE_NET" && item.status === "APPROVED" &&
+      (item.operation === "REFUND" || item.operation === "VOID"))
+    .reduce((total, item) => total + Number(item.principalCents), 0) : 0;
+  const refundable = Math.min(paid - refunded, Number(charge?.principalCents ?? 0) - cardRefunded);
+  const canVoid = status === "PAID" && refundable === paid &&
+    !transactions.some(item => item.provider === "PAPER_CHECK");
 
+  async function act(action: "VOID" | "REFUND") {
+    let amountCents: number | undefined;
+    if (action === "VOID") {
+      if (!window.confirm(`Void the unsettled Authorize.net transaction for ${text(row.order_number)}?`)) return;
+    } else {
+      const maximum = (refundable / 100).toFixed(2);
+      const value = window.prompt(`Card refund amount in dollars. Maximum ${maximum}`, maximum);
+      if (value === null) return;
+      amountCents = Math.round(Number(value) * 100);
+      if (!Number.isFinite(amountCents) || amountCents < 1 || amountCents > refundable) {
+        setNotice("Enter a valid refund amount within the card balance.");
+        return;
+      }
+      if (!window.confirm(`Submit a live card refund of ${money(amountCents)}?`)) return;
+    }
+    setBusy(true);
+    setNotice("");
+    try {
+      const response = await fetch("/api/admin/payments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, orderId: row.id, ...(amountCents ? { amountCents } : {}) }),
+      });
+      const result = await response.json() as { message?: string };
+      setNotice(result.message || "Payment action completed.");
+      if (response.ok) await reload();
+    } catch {
+      setNotice("Refresh the order to confirm the payment status.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section className="payment-manager">
+    <div>
+      <span className="eyebrow">Payments</span>
+      <h3>{status.replaceAll("_", " ")}</h3>
+      <p>{money(paid)} paid · {money(refunded)} returned</p>
+      {row.payment_provider_reference ? <small>{text(row.payment_account_type)} {text(row.payment_masked_account)} · Transaction {text(row.payment_provider_reference)}</small> : null}
+    </div>
+    {notice && <div className="gate-message" role="status">{notice}</div>}
+    {transactions.length > 0 && <div className="payment-history">
+      {transactions.map(item => <div key={text(item.id)}>
+        <span>
+          <b>{item.provider === "PAPER_CHECK" ? "Paper check" : text(item.operation)}</b> · {money(item.amountCents)}
+          <small>{date(item.createdAt)} · {text(item.message)}</small>
+        </span>
+        <span className="admin-pill">{text(item.status)}{item.transactionId ? ` · ${text(item.transactionId)}` : ""}</span>
+      </div>)}
+    </div>}
+    <RecordPaperCheck invoice={row} reload={reload} />
+    {refundable > 0 && status !== "VOIDED" && <div className="fulfillment-actions">
+      {canVoid && <button type="button" className="admin-button danger" disabled={busy} onClick={() => void act("VOID")}>Void unsettled payment</button>}
+      <button type="button" className="admin-button" disabled={busy} onClick={() => void act("REFUND")}>Refund payment</button>
+    </div>}
+  </section>;
+}
 function DeliveryInvoiceIssuer({row,reload}:{row:Row;reload:()=>Promise<void>}){
   const [notice,setNotice]=useState("");
   const [busy,setBusy]=useState(false);

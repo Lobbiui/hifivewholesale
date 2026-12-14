@@ -110,7 +110,7 @@ export async function GET() {
               r.payment_terms,r.deposit_percent_bps,r.minimum_installment_percent_bps,
               r.card_fee_rate_bps,r.card_fee_paid_cents,r.amount_paid_cents,
               r.invoice_fee_name,r.invoice_fee_rate_bps,r.invoice_fee_cents,
-              r.estimated_total_cents,r.payment_status,r.commission_rate_bps,
+              r.estimated_total_cents,r.payment_status,r.commission_rate_bps,r.state,r.amount_refunded_cents,
               r.commission_earned_cents,o.display_name AS customer,rep.display_name AS sales_rep,
               CURRENT_TIMESTAMP<r.invoice_expires_at AND r.invoice_status<>'VOID' AS invoice_available,
               CURRENT_TIMESTAMP<r.invoice_expires_at AND r.invoice_status='ISSUED'
