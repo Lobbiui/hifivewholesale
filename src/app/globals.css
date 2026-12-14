@@ -1657,6 +1657,20 @@ label :is(input, select, textarea) {
 .payment-manager > div:first-child > small {
   color: #6d6572;
 }
+.paper-check-form,
+.paper-check-form label {
+  display: grid;
+  gap: 8px;
+}
+.paper-check-form {
+  max-width: 22rem;
+  margin-top: 10px;
+}
+.paper-check-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .delivery-invoice-issuer {
   margin: 16px 24px 0;
   padding: 20px;

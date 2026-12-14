@@ -5,6 +5,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "re
 import { sellingUnitLabel, normalizeSellingUnit, type SellingUnit } from "@/lib/selling-unit";
 import { hdcpTaxProfiles, hdcpTaxProfileLabels, hdcpTaxValueLabels, type HdcpTaxProfile } from "@/lib/hdcp-tax";
 import { InvoiceFeeFields, type InvoiceFeeFieldsValue } from "@/components/invoice-fee-fields";
+import { RecordPaperCheck } from "@/components/record-paper-check";
 
 type Row = Record<string, unknown>;
 type CatalogLine = {
@@ -95,7 +96,7 @@ export function AdminSalesWorkspace() {
   }, [load]);
   const canCustomPrice =
     data.role !== "SALES_REP" || Boolean(data.profile.custom_pricing_enabled);
-  const canSetInvoiceFee = data.role === "ADMIN" || data.role === "SUPER_ADMIN";
+  const isInvoiceAdmin = data.role === "ADMIN" || data.role === "SUPER_ADMIN";
   const replaceLine = (line: Line) => setLines((current) =>
     current.map((item) => item.key === line.key ? line : item),
   );
@@ -146,7 +147,7 @@ export function AdminSalesWorkspace() {
           shippingCents: Math.round(Number(form.get("shipping") || 0) * 100),
           paymentTerms,
           cardFeeRatePercent: Number(cardFeeRate || 0),
-          invoiceFee: canSetInvoiceFee ? invoiceFee && {
+          invoiceFee: isInvoiceAdmin ? invoiceFee && {
             name: invoiceFee.name, rateBps: Math.round(Number(invoiceFee.ratePercent) * 100),
           } : undefined,
           items: lines.map((line) => line.kind === "custom" ? {
@@ -377,7 +378,7 @@ export function AdminSalesWorkspace() {
               ? "Applied only to approved card charges; excluded from commission."
               : "Locked at 0% until merchant-processor surcharge approval is configured."}</small>
           </label>}
-          {canSetInvoiceFee && <InvoiceFeeFields value={invoiceFee} onChange={(value) => {
+          {isInvoiceAdmin && <InvoiceFeeFields value={invoiceFee} onChange={(value) => {
             setInvoiceFee(value);
             if (value) setCardFeeRate("0");
           }} />}
@@ -587,6 +588,7 @@ export function AdminSalesWorkspace() {
                   </td>
                   <td>
                     {Boolean(row.can_edit) ? <button type="button" className="admin-button" onClick={() => editInvoice(row)}><Pencil/>Edit</button> : <small>Locked after payment, void, or expiration</small>}
+                    {isInvoiceAdmin && <RecordPaperCheck invoice={row} reload={load} />}
                   </td>
                 </tr>
               );

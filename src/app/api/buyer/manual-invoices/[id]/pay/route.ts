@@ -117,6 +117,11 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         [id, invoice.invoice_version],
       );
       if (!current.rows.length) return false;
+      const pending = await transaction.query(
+        "SELECT 1 FROM payment_transactions WHERE order_request_id=$1 AND status='PENDING' LIMIT 1",
+        [id],
+      );
+      if (pending.rows.length) return false;
       await transaction.query(
         `INSERT INTO payment_transactions (
            id,order_request_id,operation,status,amount_cents,principal_amount_cents,card_fee_cents,

@@ -4,11 +4,20 @@ import { z } from "zod";
 import { getAdminIdentity, hasValidRequestOrigin } from "@/lib/server/admin-auth";
 import { getAuthorizeNetConfig, refundAuthorizeNet, voidAuthorizeNet } from "@/lib/server/authorize-net";
 import { getDatabase } from "@/lib/server/database";
+import { MAX_INVOICE_TOTAL_CENTS } from "@/lib/invoice-fee";
+import { recordPaperCheck } from "@/lib/server/paper-check";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const schema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("RECORD_CHECK"),
+    orderId: z.string().min(1).max(200),
+    expectedBalanceCents: z.number().int().positive().max(MAX_INVOICE_TOTAL_CENTS),
+    checkNumber: z.string().trim().max(40).default(""),
+    idempotencyKey: z.string().uuid(),
+  }).strict(),
   z.object({ action: z.literal("VOID"), orderId: z.string().min(1).max(200) }).strict(),
   z
     .object({
@@ -21,23 +30,18 @@ const schema = z.discriminatedUnion("action", [
 
 type PaymentOrder = {
   id: string;
-  order_number: string;
-  payment_status: string;
   amount_paid_cents: number;
   amount_refunded_cents: number;
-  provider_transaction_id: string | null;
+  has_check: boolean;
 };
+
+type CardCharge = { provider_transaction_id: string; refundable_cents: number };
 
 export async function POST(request: Request) {
   if (!hasValidRequestOrigin(request))
     return NextResponse.json({ ok: false }, { status: 403 });
   const admin = await getAdminIdentity();
   if (!admin) return NextResponse.json({ ok: false }, { status: 401 });
-  if (!getAuthorizeNetConfig().configured)
-    return NextResponse.json(
-      { ok: false, message: "Authorize.net payment actions are disabled." },
-      { status: 503 },
-    );
   const parsed = schema.safeParse(await request.json().catch(() => null));
   if (!parsed.success)
     return NextResponse.json(
@@ -46,72 +50,82 @@ export async function POST(request: Request) {
     );
 
   const database = await getDatabase();
-  const orderResult = await database.query<PaymentOrder>(
-    `SELECT r.id,r.order_number,r.payment_status,r.amount_paid_cents,
-            r.amount_refunded_cents,
-            (SELECT p.provider_transaction_id
-               FROM payment_transactions p
-              WHERE p.order_request_id=r.id AND p.operation='CHARGE'
-                AND p.status='APPROVED' AND p.provider_transaction_id IS NOT NULL
-              ORDER BY p.created_at DESC LIMIT 1) AS provider_transaction_id
-       FROM order_requests r WHERE r.id=$1 FOR UPDATE`,
-    [parsed.data.orderId],
-  );
-  const order = orderResult.rows[0];
-  if (!order?.provider_transaction_id)
+  const action = parsed.data;
+  if (action.action === "RECORD_CHECK") {
+    const result = await recordPaperCheck(database, admin.id, action);
     return NextResponse.json(
-      { ok: false, message: "No approved Authorize.net charge was found." },
-      { status: 404 },
+      { ok: result.status < 300, message: result.message },
+      { status: result.status },
     );
-  const available = order.amount_paid_cents - order.amount_refunded_cents;
-  if (available < 1)
+  }
+  if (!getAuthorizeNetConfig().configured)
     return NextResponse.json(
-      { ok: false, message: "No refundable balance remains." },
-      { status: 422 },
-    );
-  const amountCents =
-    parsed.data.action === "VOID" ? available : parsed.data.amountCents;
-  if (amountCents > available)
-    return NextResponse.json(
-      { ok: false, message: "The refund exceeds the remaining paid balance." },
-      { status: 422 },
+      { ok: false, message: "Authorize.net payment actions are disabled." },
+      { status: 503 },
     );
 
   const transactionId = `payment_${randomUUID()}`;
-  const idempotencyKey = `${parsed.data.action.toLowerCase()}:${order.id}:${randomUUID()}`;
-  try {
-    await database.query(
+  const reserved = await database.transaction(async (transaction) => {
+    const orders = await transaction.query<PaymentOrder>(
+      `SELECT id,amount_paid_cents,amount_refunded_cents,
+              EXISTS (SELECT 1 FROM payment_transactions p WHERE p.order_request_id=r.id
+                AND p.provider='PAPER_CHECK' AND p.status='APPROVED') AS has_check
+         FROM order_requests r WHERE id=$1 FOR UPDATE`,
+      [action.orderId],
+    );
+    const order = orders.rows[0];
+    const charges = await transaction.query<CardCharge>(
+      `SELECT p.provider_transaction_id, (p.principal_amount_cents - COALESCE((
+                SELECT SUM(r.principal_amount_cents) FROM payment_transactions r
+                 WHERE r.order_request_id=p.order_request_id AND r.provider='AUTHORIZE_NET'
+                   AND r.reference_transaction_id=p.provider_transaction_id
+                   AND r.operation IN ('REFUND','VOID') AND r.status='APPROVED'
+              ),0))::int AS refundable_cents
+         FROM payment_transactions p
+        WHERE p.order_request_id=$1 AND p.provider='AUTHORIZE_NET' AND p.operation='CHARGE'
+          AND p.status='APPROVED' AND p.provider_transaction_id IS NOT NULL
+        ORDER BY p.created_at DESC LIMIT 1`,
+      [action.orderId],
+    );
+    const charge = charges.rows[0];
+    if (!order || !charge)
+      return { status: 404, message: "No approved Authorize.net charge was found." };
+
+    const available = Math.min(charge.refundable_cents, order.amount_paid_cents - order.amount_refunded_cents);
+    if (available < 1)
+      return { status: 422, message: "No refundable balance remains on the latest card charge." };
+    if (action.action === "VOID" && (order.has_check || available !== order.amount_paid_cents))
+      return { status: 422, message: "Use Refund payment for an invoice with more than one payment or a prior refund." };
+    const amountCents = action.action === "VOID" ? available : action.amountCents;
+    if (amountCents > available)
+      return { status: 422, message: "The refund exceeds the remaining balance of the latest card charge." };
+
+    const pending = await transaction.query(
+      "SELECT 1 FROM payment_transactions WHERE order_request_id=$1 AND status='PENDING' LIMIT 1",
+      [order.id],
+    );
+    if (pending.rows.length)
+      return { status: 409, message: "A payment action for this order is already processing. Refresh before trying again." };
+
+    await transaction.query(
       `INSERT INTO payment_transactions (
          id,order_request_id,operation,status,amount_cents,principal_amount_cents,card_fee_cents,reference_transaction_id,
          idempotency_key,initiated_by_user_id
        ) VALUES ($1,$2,$3,'PENDING',$4,$4,0,$5,$6,$7)`,
-      [
-        transactionId,
-        order.id,
-        parsed.data.action,
-        amountCents,
-        order.provider_transaction_id,
-        idempotencyKey,
-        admin.id,
-      ],
+      [transactionId, order.id, action.action, amountCents, charge.provider_transaction_id,
+        `${action.action.toLowerCase()}:${order.id}:${randomUUID()}`, admin.id],
     );
-  } catch {
-    return NextResponse.json(
-      {
-        ok: false,
-        message:
-          "A payment action for this order is already processing. Refresh before trying again.",
-      },
-      { status: 409 },
-    );
-  }
-
+    return { order, charge, amountCents };
+  });
+  if (!("order" in reserved) || !reserved.order)
+    return NextResponse.json({ ok: false, message: reserved.message }, { status: reserved.status });
+  const { order, charge, amountCents } = reserved;
   let result;
   try {
     result =
-      parsed.data.action === "VOID"
-        ? await voidAuthorizeNet(order.provider_transaction_id)
-        : await refundAuthorizeNet(order.provider_transaction_id, amountCents);
+      action.action === "VOID"
+        ? await voidAuthorizeNet(charge.provider_transaction_id)
+        : await refundAuthorizeNet(charge.provider_transaction_id, amountCents);
   } catch {
     result = {
       status: "ERROR" as const,
@@ -145,7 +159,7 @@ export async function POST(request: Request) {
       ],
     );
     if (result.status === "APPROVED") {
-      if (parsed.data.action === "VOID") {
+      if (action.action === "VOID") {
         await transaction.query(
           `UPDATE order_requests
               SET payment_status='VOIDED',amount_refunded_cents=amount_paid_cents,
@@ -175,7 +189,7 @@ export async function POST(request: Request) {
       [
         randomUUID(),
         admin.id,
-        `AUTHORIZE_NET_${parsed.data.action}_${result.status}`,
+        `AUTHORIZE_NET_${action.action}_${result.status}`,
         order.id,
         {
           amountCents,
@@ -192,14 +206,14 @@ export async function POST(request: Request) {
         ok: false,
         message:
           result.message ||
-          `${parsed.data.action === "VOID" ? "Void" : "Refund"} was not approved.`,
+          `${action.action === "VOID" ? "Void" : "Refund"} was not approved.`,
       },
       { status: 422 },
     );
   return NextResponse.json({
     ok: true,
     message:
-      parsed.data.action === "VOID"
+      action.action === "VOID"
         ? "The unsettled transaction was voided."
         : "The refund was submitted successfully.",
     transactionId: result.transactionId,
