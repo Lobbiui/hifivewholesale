@@ -40,6 +40,7 @@ type ReportRow = {
   amount_refunded_cents: number;
   principal_amount_cents: number;
   card_fee_cents: number;
+  provider: string;
   items: unknown;
 };
 
@@ -49,6 +50,7 @@ type ReportSummary = {
   net_sales_cents: number | string;
   paid_invoices: number | string;
   card_fee_cents: number | string;
+  account_credit_cents: number | string;
 };
 
 export async function GET(request: Request) {
@@ -87,7 +89,7 @@ export async function GET(request: Request) {
     database.query<ReportRow>(
       `SELECT t.id,r.id AS order_id,COALESCE(r.invoice_number,r.order_number) AS invoice_number,t.updated_at AS paid_at,
               o.display_name AS customer,r.fulfillment_method,t.amount_cents AS amount_paid_cents,
-              0 AS amount_refunded_cents,t.principal_amount_cents,t.card_fee_cents,
+              0 AS amount_refunded_cents,t.principal_amount_cents,t.card_fee_cents,t.provider,
               COALESCE(jsonb_agg(jsonb_build_object(
                 'name',i.product_name_snapshot,'quantity',i.quantity_cases,
                 'sellingUnit',COALESCE(i.product_snapshot_json->>'sellingUnit','CASE'),
@@ -107,7 +109,8 @@ export async function GET(request: Request) {
               COALESCE(SUM(CASE WHEN t.operation='REFUND' THEN t.principal_amount_cents ELSE 0 END),0) AS refunded_cents,
               COALESCE(SUM(CASE WHEN t.operation='CHARGE' THEN t.principal_amount_cents WHEN t.operation='REFUND' THEN -t.principal_amount_cents ELSE 0 END),0) AS net_sales_cents,
               COUNT(DISTINCT r.id) FILTER (WHERE t.operation='CHARGE') AS paid_invoices,
-              COALESCE(SUM(CASE WHEN t.operation='CHARGE' THEN t.card_fee_cents ELSE 0 END),0) AS card_fee_cents
+              COALESCE(SUM(CASE WHEN t.operation='CHARGE' THEN t.card_fee_cents ELSE 0 END),0) AS card_fee_cents,
+              COALESCE(SUM(t.principal_amount_cents) FILTER (WHERE t.provider='ACCOUNT_CREDIT' AND t.operation='CHARGE'),0) AS account_credit_cents
          FROM payment_transactions t JOIN order_requests r ON r.id=t.order_request_id
         WHERE ${where.join(" AND ")}`,
       values,
@@ -133,6 +136,7 @@ export async function GET(request: Request) {
       netSalesCents: Number(totals?.net_sales_cents ?? 0),
       paidInvoices: Number(totals?.paid_invoices ?? 0),
       cardFeeCents: Number(totals?.card_fee_cents ?? 0),
+      accountCreditCents: Number(totals?.account_credit_cents ?? 0),
     },
     sales: sales.rows,
     customers: customers.rows,
@@ -142,14 +146,14 @@ export async function GET(request: Request) {
 
 function csvResponse(rows: ReportRow[], period: string) {
   const lines = [
-    ["Invoice", "Paid at", "Customer", "Fulfillment", "Invoice principal", "Card fee", "Total charged", "Items"].map(csvCell).join(","),
+    ["Invoice", "Paid at", "Customer", "Fulfillment", "Invoice principal", "Card fee", "Total recorded", "Items", "Payment method"].map(csvCell).join(","),
     ...rows.map((row) => {
       const items = Array.isArray(row.items)
         ? row.items.map((item) => `${String((item as Record<string, unknown>).name ?? "")} x${String((item as Record<string, unknown>).quantity ?? "")}`).join("; ")
         : "";
       return [row.invoice_number, new Date(row.paid_at).toISOString(), row.customer, row.fulfillment_method,
         (Number(row.principal_amount_cents) / 100).toFixed(2), (Number(row.card_fee_cents) / 100).toFixed(2),
-        (Number(row.amount_paid_cents) / 100).toFixed(2), items].map(csvCell).join(",");
+        (Number(row.amount_paid_cents) / 100).toFixed(2), items, row.provider.replaceAll("_", " ")].map(csvCell).join(",");
     }),
   ];
   return new Response(lines.join("\r\n"), {

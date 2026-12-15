@@ -21,8 +21,10 @@ export function paymentRequirements(input: {
     return { balanceCents: 0, minimumCents: 0, requiredNowCents: 0 };
   if (input.terms === "DUE_IN_FULL")
     return { balanceCents, minimumCents: balanceCents, requiredNowCents: balanceCents };
-  const rateBps = input.paidCents === 0 ? input.depositBps : input.minimumInstallmentBps;
-  const minimumCents = Math.min(balanceCents, percentAmount(input.totalCents, rateBps));
+  const remainingDeposit = percentAmount(input.totalCents, input.depositBps) - input.paidCents;
+  const installment = percentAmount(input.totalCents, input.minimumInstallmentBps);
+  const minimumCents = Math.min(balanceCents,
+    input.paidCents === 0 ? remainingDeposit : Math.max(remainingDeposit, installment));
   return { balanceCents, minimumCents, requiredNowCents: minimumCents };
 }
 

@@ -61,7 +61,10 @@ async function main() {
       depositBps: 5000, minimumInstallmentBps: 2500 });
     const laterPayment = paymentRequirements({ totalCents: 11500, paidCents: 5750, terms: "NET_15",
       depositBps: 5000, minimumInstallmentBps: 2500 });
+    const afterCredit = paymentRequirements({ totalCents: 11500, paidCents: 1000, terms: "NET_15",
+      depositBps: 5000, minimumInstallmentBps: 2500 });
     if (deposit.minimumCents !== 5750 || laterPayment.minimumCents !== 2875 ||
+        afterCredit.minimumCents !== 4750 ||
         cardFeeCents(5750, 300, false) !== 0 || cardFeeCents(5750, 300, true) !== 173)
       throw new Error("Net 15 minimums or guarded card-fee calculation failed.");
     const editable = await database.query<{ id: string }>(

@@ -6,6 +6,7 @@ import { sellingUnitLabel, normalizeSellingUnit, type SellingUnit } from "@/lib/
 import { hdcpTaxProfiles, hdcpTaxProfileLabels, hdcpTaxValueLabels, type HdcpTaxProfile } from "@/lib/hdcp-tax";
 import { InvoiceFeeFields, type InvoiceFeeFieldsValue } from "@/components/invoice-fee-fields";
 import { RecordPaperCheck } from "@/components/record-paper-check";
+import { ApplyAccountCredit } from "@/components/admin-account-credit";
 
 type Row = Record<string, unknown>;
 type CatalogLine = {
@@ -14,6 +15,7 @@ type CatalogLine = {
   variantId: string;
   quantity: number;
   customPrice: string;
+  savedPriceCents?: number;
 };
 type CustomLine = {
   kind: "custom";
@@ -41,7 +43,7 @@ const money = (cents: unknown) =>
     number(cents) / 100,
   );
 
-export function AdminSalesWorkspace() {
+export function AdminSalesWorkspace({ editOrderId = "" }: { editOrderId?: string }) {
   const [data, setData] = useState<{
     role: string;
     profile: Row;
@@ -64,6 +66,8 @@ export function AdminSalesWorkspace() {
   const [salesRepId, setSalesRepId] = useState("");
   const [editingId, setEditingId] = useState("");
   const [editingOrderNumber, setEditingOrderNumber] = useState("");
+  const [editingRevision, setEditingRevision] = useState("");
+  const [editingBuyerOrder, setEditingBuyerOrder] = useState(false);
   const [fulfillmentMethod, setFulfillmentMethod] = useState("DELIVERY");
   const [purchaseOrder, setPurchaseOrder] = useState("");
   const [shipping, setShipping] = useState("0");
@@ -86,14 +90,8 @@ export function AdminSalesWorkspace() {
     setCardFeeRate((current) => current || (result.cardFeeChargingEnabled ? "3" : "0"));
     setCustomerId((current) => current || text(result.customers?.[0]?.id));
     setMessage("");
+    return result as { invoices: Row[] };
   }, []);
-  useEffect(() => {
-    const timer = window.setTimeout(
-      () => void load().catch((error) => setMessage(error.message)),
-      0,
-    );
-    return () => window.clearTimeout(timer);
-  }, [load]);
   const canCustomPrice =
     data.role !== "SALES_REP" || Boolean(data.profile.custom_pricing_enabled);
   const isInvoiceAdmin = data.role === "ADMIN" || data.role === "SUPER_ADMIN";
@@ -118,7 +116,7 @@ export function AdminSalesWorkspace() {
     const row = selected.get(line.variantId);
     const cents = line.customPrice
       ? Math.round(Number(line.customPrice) * 100)
-      : number(row?.case_price_cents);
+      : line.savedPriceCents ?? number(row?.case_price_cents);
     return sum + cents * line.quantity;
   }, 0);
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -128,19 +126,22 @@ export function AdminSalesWorkspace() {
       setMessage("Choose a customer and complete every invoice line.");
       return;
     }
-    if (editingId && !window.confirm(`Save changes to ${editingOrderNumber} and email the revised invoice to the customer?`)) return;
+    const issueCustomerOrder = editingBuyerOrder &&
+      ((event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null)?.value === "issue";
+    if ((issueCustomerOrder || (editingId && !editingBuyerOrder)) &&
+        !window.confirm(`Save changes to ${editingOrderNumber} and email the invoice to the customer?`)) return;
     setSaving(true);
-    setMessage(editingId ? "Updating invoice…" : "Issuing invoice…");
+    setMessage(editingBuyerOrder && !issueCustomerOrder ? "Saving order…" : editingId ? "Updating invoice…" : "Issuing invoice…");
     try {
       const response = await fetch("/api/admin/manual-invoices", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: editingId ? "update" : "create",
-          ...(editingId ? { id: editingId } : {}),
+          ...(editingId ? { id: editingId, expectedRevision: editingRevision || undefined, issueCustomerOrder } : {}),
           customerId,
           salesRepId: salesRepId || null,
-          fulfillmentMethod: form.get("fulfillmentMethod"),
+          fulfillmentMethod,
           purchaseOrder: form.get("purchaseOrder"),
           notes: form.get("notes"),
           customerInvoiceNotes: form.get("customerInvoiceNotes"),
@@ -169,16 +170,17 @@ export function AdminSalesWorkspace() {
         message?: string;
         invoice?: { orderNumber: string };
         emailSent?: boolean;
+        orderSaved?: boolean;
       };
       if (!response.ok) {
         setMessage(result.message || "The invoice could not be issued.");
         return;
       }
       const invoiceNumber = result.invoice?.orderNumber || editingOrderNumber || "Invoice";
-      const emailMessage = result.emailSent ? "Customer email sent." : "Customer email could not be sent.";
+      const emailMessage = result.orderSaved ? "" : result.emailSent ? "Customer email sent." : "Customer email could not be sent.";
       resetBuilder();
       const listRefreshed = await load().then(() => true, () => false);
-      setMessage(`${invoiceNumber} ${editingId ? "updated" : "issued"}. ${emailMessage}${listRefreshed ? "" : " Reload to refresh the invoice list."}`);
+      setMessage(`${invoiceNumber} ${result.orderSaved ? "saved" : issueCustomerOrder || !editingId ? "issued" : "updated"}. ${emailMessage}${listRefreshed ? "" : " Reload to refresh the list."}`);
     } catch {
       setMessage("Check the invoice list to confirm whether your changes were saved.");
     } finally {
@@ -188,6 +190,8 @@ export function AdminSalesWorkspace() {
   const resetBuilder = () => {
     setEditingId("");
     setEditingOrderNumber("");
+    setEditingRevision("");
+    setEditingBuyerOrder(false);
     setCustomerId(text(data.customers[0]?.id));
     setSalesRepId("");
     setFulfillmentMethod("DELIVERY");
@@ -200,11 +204,14 @@ export function AdminSalesWorkspace() {
     setInvoiceFee(null);
     setLines([blankCatalogLine()]);
   };
-  const editInvoice = (row: Row) => {
+  const editInvoice = useCallback((row: Row) => {
     const invoiceItems = Array.isArray(row.items) ? row.items as Row[] : [];
     setEditingId(text(row.id));
     const displayNumber = text(row.invoice_number) || text(row.order_number);
     setEditingOrderNumber(displayNumber);
+    setEditingRevision(text(row.revision));
+    const buyerOrder = row.order_source === "BUYER_CHECKOUT";
+    setEditingBuyerOrder(buyerOrder);
     setCustomerId(text(row.organization_id));
     setSalesRepId(text(row.sales_rep_user_id));
     setFulfillmentMethod(text(row.fulfillment_method) || "DELIVERY");
@@ -224,11 +231,26 @@ export function AdminSalesWorkspace() {
       hdcpTaxValue: text(item.hdcpTaxValue),
     }) : ({
       ...blankCatalogLine(), variantId: text(item.variantId), quantity: Math.max(1, number(item.quantity)),
+      savedPriceCents: item.savedPriceCents == null ? undefined : number(item.savedPriceCents),
       customPrice: item.customCasePriceCents == null ? "" : (number(item.customCasePriceCents) / 100).toFixed(2),
     })) : [blankCatalogLine()]);
-    setMessage(`Editing ${displayNumber}. Saving will recalculate totals and notify the customer.`);
+    setMessage(buyerOrder
+      ? `Editing customer order ${displayNumber}.`
+      : `Editing ${displayNumber}. Saving will recalculate totals and notify the customer.`);
     window.setTimeout(() => invoiceForm.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 0);
-  };
+  }, []);
+  useEffect(() => {
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void load().then(result => {
+        if (!active || !editOrderId) return;
+        const order = result.invoices.find(row => row.id === editOrderId && row.can_edit);
+        if (order) editInvoice(order);
+        else setMessage("This order is unavailable for editing. Refresh Orders to check its status.");
+      }).catch(error => { if (active) setMessage(error.message); });
+    }, 0);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [editInvoice, editOrderId, load]);
   const voidInvoice = async (id: string) => {
     if (!window.confirm("Void this unpaid invoice?")) return;
     const response = await fetch("/api/admin/manual-invoices", {
@@ -305,6 +327,7 @@ export function AdminSalesWorkspace() {
               value={customerId}
               onChange={(event) => setCustomerId(event.target.value)}
               required
+              disabled={editingBuyerOrder}
             >
               <option value="">Choose an approved customer</option>
               {data.customers.map((row) => (
@@ -341,7 +364,7 @@ export function AdminSalesWorkspace() {
           )}
           <label>
             Fulfillment
-            <select name="fulfillmentMethod" value={fulfillmentMethod} onChange={(event) => setFulfillmentMethod(event.target.value)}>
+            <select name="fulfillmentMethod" value={fulfillmentMethod} disabled={editingBuyerOrder} onChange={(event) => setFulfillmentMethod(event.target.value)}>
               <option value="DELIVERY">Delivery</option>
               <option value="PICKUP">Pickup</option>
               <option value="SHIP">Ship</option>
@@ -422,7 +445,7 @@ export function AdminSalesWorkspace() {
                     setLines((current) =>
                       current.map((item) =>
                         item.key === line.key
-                          ? { ...item, variantId: event.target.value }
+                          ? { ...item, variantId: event.target.value, savedPriceCents: undefined }
                           : item,
                       ),
                     )
@@ -515,8 +538,9 @@ export function AdminSalesWorkspace() {
         </div>
         <button className="admin-button primary" disabled={saving}>
           <FilePlus2 />
-          {editingId ? "Save changes & email customer" : "Issue invoice & email customer"}
+          {editingBuyerOrder ? "Save order changes" : editingId ? "Save changes & email customer" : "Issue invoice & email customer"}
         </button>
+        {editingBuyerOrder && <button className="admin-button" value="issue" disabled={saving}>Save & issue invoice</button>}
       </form>
       <div className="admin-table-wrap">
         <table>
@@ -535,13 +559,14 @@ export function AdminSalesWorkspace() {
           <tbody>
             {data.invoices.map((row) => {
               const active = Boolean(row.invoice_available);
+              const buyerOrder = row.order_source === "BUYER_CHECKOUT";
               return (
                 <tr key={text(row.id)}>
                   <td>
                     <b>{text(row.invoice_number) || text(row.order_number)}</b>
                     <small>
-                      {text(row.invoice_status)} ·{" "}
-                      {new Date(text(row.invoice_issued_at)).toLocaleString()}
+                      {buyerOrder ? "Customer order" : text(row.invoice_status)} ·{" "}
+                      {new Date(text(row.invoice_issued_at ?? row.submitted_at)).toLocaleString()}
                     </small>
                   </td>
                   <td>{text(row.customer)}</td>
@@ -583,12 +608,13 @@ export function AdminSalesWorkspace() {
                         ) : null}
                       </>
                     ) : (
-                      <span className="admin-pill">Expired / void</span>
+                      <span className="admin-pill">{buyerOrder ? "Awaiting invoice" : "Expired / void"}</span>
                     )}
                   </td>
                   <td>
-                    {Boolean(row.can_edit) ? <button type="button" className="admin-button" onClick={() => editInvoice(row)}><Pencil/>Edit</button> : <small>Locked after payment, void, or expiration</small>}
+                    {Boolean(row.can_edit) ? <button type="button" className="admin-button" onClick={() => editInvoice(row)}><Pencil/>{buyerOrder ? "Edit order" : "Edit"}</button> : <small>Editing unavailable</small>}
                     {isInvoiceAdmin && <RecordPaperCheck invoice={row} reload={load} />}
+                    {isInvoiceAdmin && <ApplyAccountCredit invoice={row} reload={load} />}
                   </td>
                 </tr>
               );

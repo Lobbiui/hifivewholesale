@@ -14,7 +14,7 @@ type InvoiceRow = {
 
 const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 
-export function RecordPaperCheck({ invoice, reload }: { invoice: InvoiceRow; reload: () => Promise<void> }) {
+export function RecordPaperCheck({ invoice, reload }: { invoice: InvoiceRow; reload: () => Promise<unknown> }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");

@@ -2,6 +2,7 @@
 
 import { CreditCard, Download } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { paymentRequirements } from "@/lib/invoice-terms";
 
 type PaymentConfig = { enabled: boolean; apiLoginId: string; publicClientKey: string; scriptUrl: string; cardFeeChargingEnabled: boolean };
 type AcceptResponse = { opaqueData?: { dataDescriptor: string; dataValue: string }; messages?: { resultCode?: string; message?: { text?: string }[] } };
@@ -28,10 +29,13 @@ export function BuyerInvoicePayment({ invoiceId, amount, amountPaid, paymentTerm
   const [submitting, setSubmitting] = useState(false);
   const total = Math.round((amount ?? 0) * 100);
   const paid = Math.round(amountPaid * 100);
-  const balance = Math.max(0, total - paid);
-  const minimumRate = paymentTerms === "NET_15"
-    ? paid === 0 ? depositPercent : minimumInstallmentPercent : 100;
-  const minimum = Math.min(balance, Math.ceil(total * minimumRate / 100));
+  const { balanceCents: balance, minimumCents: minimum } = paymentRequirements({
+    totalCents: total,
+    paidCents: paid,
+    terms: paymentTerms === "NET_15" ? "NET_15" : "DUE_IN_FULL",
+    depositBps: Math.round(depositPercent * 100),
+    minimumInstallmentBps: Math.round(minimumInstallmentPercent * 100),
+  });
   const [requestedPrincipal, setRequestedPrincipal] = useState<number | null>(null);
   const principal = requestedPrincipal === null
     ? minimum
