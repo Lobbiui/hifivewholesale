@@ -281,6 +281,7 @@ export function AdminDashboard({
   const [ready, setReady] = useState(false);
   const [session, setSession] = useState<AdminIdentity | null>(null);
   const [tab, setTab] = useState<Tab>("overview");
+  const [editOrderId, setEditOrderId] = useState("");
   const [state, setState] = useState(initial);
   const [toast, setToast] = useState("");
   const [authMessage, setAuthMessage] = useState("");
@@ -487,7 +488,7 @@ export function AdminDashboard({
             <button
               key={id}
               className={tab === id ? "active" : ""}
-              onClick={() => setTab(id)}
+              onClick={() => { setEditOrderId(""); setTab(id); }}
             >
               <Icon size={17} />
               <span>{label}</span>
@@ -524,7 +525,7 @@ export function AdminDashboard({
         )}
         {tab === "overview" && <Overview state={state} setTab={setTab} />}{" "}
         {tab === "chat" && <AdminChatInbox />}{" "}
-        {tab === "orders" && <Orders state={state} update={update} />}{" "}
+        {tab === "orders" && <LiveOrders editOrder={(id) => { setEditOrderId(id); setTab("sales"); }} />}{" "}
         {tab === "products" && <AdminCatalogManager />}{" "}
         {tab === "customers" && <Customers />}{" "}
         {tab === "access" && <AccessApprovals />}{" "}
@@ -570,7 +571,7 @@ export function AdminDashboard({
             ]}
           />
         )}{" "}
-        {tab === "sales" && <AdminSalesWorkspace />}{" "}
+        {tab === "sales" && <AdminSalesWorkspace editOrderId={editOrderId} />}{" "}
         {tab === "vendors" && superAdmin && <AdminVendors />}{" "}
         {tab === "team" && superAdmin && <AdminTeam />}{" "}
         {tab === "security" && superAdmin && (
@@ -593,13 +594,6 @@ export function AdminDashboard({
 function Overview(props: { state: DemoState; setTab: (tab: Tab) => void }) {
   void props;
   return <LiveReports />;
-}
-function Orders(props: {
-  state: DemoState;
-  update: (next: DemoState, message: string) => void;
-}) {
-  void props;
-  return <LiveOrders />;
 }
 function Customers() {
   return <LiveCustomers />;

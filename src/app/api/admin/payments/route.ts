@@ -6,11 +6,19 @@ import { getAuthorizeNetConfig, refundAuthorizeNet, voidAuthorizeNet } from "@/l
 import { getDatabase } from "@/lib/server/database";
 import { MAX_INVOICE_TOTAL_CENTS } from "@/lib/invoice-fee";
 import { recordPaperCheck } from "@/lib/server/paper-check";
+import { applyAccountCredit } from "@/lib/server/account-credit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const schema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("APPLY_ACCOUNT_CREDIT"),
+    orderId: z.string().min(1).max(200),
+    expectedBalanceCents: z.number().int().positive().max(MAX_INVOICE_TOTAL_CENTS),
+    amountCents: z.number().int().positive().max(MAX_INVOICE_TOTAL_CENTS),
+    idempotencyKey: z.string().uuid(),
+  }).strict(),
   z.object({
     action: z.literal("RECORD_CHECK"),
     orderId: z.string().min(1).max(200),
@@ -51,6 +59,10 @@ export async function POST(request: Request) {
 
   const database = await getDatabase();
   const action = parsed.data;
+  if (action.action === "APPLY_ACCOUNT_CREDIT") {
+    const result = await applyAccountCredit(database, admin.id, action);
+    return NextResponse.json({ ok: result.status < 300, message: result.message }, { status: result.status });
+  }
   if (action.action === "RECORD_CHECK") {
     const result = await recordPaperCheck(database, admin.id, action);
     return NextResponse.json(

@@ -32,6 +32,7 @@ export type InvoicePdfData = {
   amountPaidCents: number;
   amountRefundedCents: number;
   cardFeePaidCents: number;
+  accountCreditCents?: number;
   cardFeeRateBps: number;
   paymentTerms: string;
   address: string[];
@@ -263,6 +264,7 @@ export async function generateInvoicePdf(invoice: InvoicePdfData) {
     ...(invoice.invoiceFee ? [[invoice.invoiceFee.name, money(invoice.invoiceFee.cents)]] : []),
     ["Order total", money(invoice.estimatedTotalCents)],
     ["Amount paid", money(invoice.amountPaidCents)],
+    ...(invoice.accountCreditCents ? [["Account credit included", money(invoice.accountCreditCents)]] : []),
     ["Amount refunded", money(invoice.amountRefundedCents)],
     ...(invoice.cardFeePaidCents ? [["Card fees paid", money(invoice.cardFeePaidCents)]] : []),
     ["Remaining balance", money(Math.max(0,(invoice.estimatedTotalCents ?? 0)-invoice.amountPaidCents))],

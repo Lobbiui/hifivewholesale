@@ -7,12 +7,13 @@ import { canIssueDeliveryInvoice, requiresFulfillmentQuote } from "@/lib/deliver
 import { shippingAddressLines, type ShippingAddress } from "@/lib/order-shipping-address";
 import { InvoiceFeeFields, type InvoiceFeeFieldsValue } from "@/components/invoice-fee-fields";
 import { RecordPaperCheck } from "@/components/record-paper-check";
+import { ApplyAccountCredit } from "@/components/admin-account-credit";
 type Row=Record<string,unknown>;type Data={orders:Row[];customers:Row[];brands:Row[];loyalty:Row|null;promotions:Row[];blogs:Row[];distributors:Row[];tiers:Row[];markets:Row[];emails:Row[];contacts:Row[]};
 const empty:Data={orders:[],customers:[],brands:[],loyalty:null,promotions:[],blogs:[],distributors:[],tiers:[],markets:[],emails:[],contacts:[]};
 function useOperations(){const [data,setData]=useState<Data>(empty),[message,setMessage]=useState("Loading…");const load=useCallback(async()=>{const response=await fetch("/api/admin/operations",{cache:"no-store"});const result=await response.json() as Data;if(!response.ok)throw new Error();setData(result);setMessage("")},[]);useEffect(()=>{const initial=window.setTimeout(()=>void load().catch(()=>setMessage("Operational records could not be loaded.")),0);return()=>window.clearTimeout(initial)},[load]);const mutate=async(payload:Row)=>{const response=await fetch("/api/admin/operations",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});if(!response.ok){setMessage("The change could not be saved.");return false}setMessage("Saved.");await load();return true};return{data,message,mutate,load}}
 function Head({eyebrow,title,copy}:{eyebrow:string;title:string;copy:string}){return <div className="admin-section-head"><div><span className="eyebrow">{eyebrow}</span><h2>{title}</h2><p>{copy}</p></div></div>}
 const text=(value:unknown)=>String(value??"");const date=(value:unknown)=>value?new Date(String(value)).toLocaleString():"—";const money=(value:unknown)=>value==null?"Pending":new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"}).format(Number(value)/100);
-export function LiveOrders(){
+export function LiveOrders({editOrder}:{editOrder:(id:string)=>void}){
   const {data,message,mutate,load}=useOperations();
   const [expanded,setExpanded]=useState("");
   const note=(row:Row)=>{const value=window.prompt("Internal order note",text(row.latest_note));if(value?.trim())void mutate({action:"order_note",id:row.id,note:value.trim()})};
@@ -20,11 +21,11 @@ export function LiveOrders(){
     <Head eyebrow="Orders & fulfillment" title="EVERY ORDER. ONE FLOW." copy="Manage order review, UPS shipments, direct delivery, pickup, buyer notifications, and proof of delivery."/>
     {message&&<div className="gate-message">{message}</div>}
     <div className="gate-message invoice-retention-notice"><b>30-day internal invoice retention</b><span>Internal customer invoices are deleted after 30 days. Download invoices before their expiration date for bookkeeping. Order, payment, refund, and audit history remains available in reporting.</span></div>
-    <div className="admin-table-wrap fulfillment-table"><table><thead><tr><th>Order / invoice</th><th>Customer</th><th>Quantity</th><th>Total</th><th>Payment</th><th>Order status</th><th>Shipment</th><th>Manage</th></tr></thead><tbody>{data.orders.map(row=><FragmentOrder key={text(row.id)} row={row} open={expanded===text(row.id)} toggle={()=>setExpanded(current=>current===text(row.id)?"":text(row.id))} mutate={mutate} note={note} reload={load}/>)}</tbody></table></div>
+    <div className="admin-table-wrap fulfillment-table"><table><thead><tr><th>Order / invoice</th><th>Customer</th><th>Quantity</th><th>Total</th><th>Payment</th><th>Order status</th><th>Shipment</th><th>Manage</th></tr></thead><tbody>{data.orders.map(row=><FragmentOrder key={text(row.id)} row={row} open={expanded===text(row.id)} toggle={()=>setExpanded(current=>current===text(row.id)?"":text(row.id))} mutate={mutate} note={note} reload={load} editOrder={()=>editOrder(text(row.id))}/>)}</tbody></table></div>
   </>
 }
 
-function FragmentOrder({row,open,toggle,mutate,note,reload}:{row:Row;open:boolean;toggle:()=>void;mutate:(payload:Row)=>Promise<boolean>;note:(row:Row)=>void;reload:()=>Promise<void>}){
+function FragmentOrder({row,open,toggle,mutate,note,reload,editOrder}:{row:Row;open:boolean;toggle:()=>void;mutate:(payload:Row)=>Promise<boolean>;note:(row:Row)=>void;reload:()=>Promise<void>;editOrder:()=>void}){
   return <>
     <tr>
       <td><b>{text(row.invoice_number)||text(row.order_number)}</b><small>{date(row.submitted_at)} · PO {text(row.purchase_order_number)||"—"}</small></td>
@@ -34,7 +35,7 @@ function FragmentOrder({row,open,toggle,mutate,note,reload}:{row:Row;open:boolea
       </td><td><b>{text(row.payment_status).replaceAll("_"," ")||"UNPAID"}</b><small>{text(row.payment_account_type)} {text(row.payment_masked_account)}</small></td>
       <td><select value={text(row.state)} onChange={event=>void mutate({action:"order_status",id:row.id,state:event.target.value})}><option>SUBMITTED_FOR_REVIEW</option><option>PRICING_REVIEW</option><option>READY_FOR_CHECKOUT</option><option>CONVERTED</option><option>DECLINED</option></select></td>
       <td><b>{text(row.shipping_status).replaceAll("_"," ")||"Not scheduled"}</b><small>{text(row.shipping_method).replaceAll("_"," ")||text(row.fulfillment_method)}</small></td>
-      <td><button className="admin-button fulfillment-manage" onClick={toggle} aria-expanded={open}>Fulfillment <ChevronDown className={open?"rotate":""}/></button>{row.invoice_available?<a className="link-button invoice-download-link" href={`/api/admin/invoices/${encodeURIComponent(text(row.id))}`} download><Download/>Invoice PDF</a>:<small>Invoice expired</small>}<button className="link-button" onClick={()=>note(row)}>{text(row.latest_note)||"Add note"}</button></td>
+      <td>{row.can_edit?<button className="admin-button" type="button" onClick={editOrder}>Edit order</button>:null}<button className="admin-button fulfillment-manage" onClick={toggle} aria-expanded={open}>Fulfillment <ChevronDown className={open?"rotate":""}/></button>{row.invoice_available?<a className="link-button invoice-download-link" href={`/api/admin/invoices/${encodeURIComponent(text(row.id))}`} download><Download/>Invoice PDF</a>:<small>Invoice expired</small>}<button className="link-button" onClick={()=>note(row)}>{text(row.latest_note)||"Add note"}</button></td>
     </tr>
     {open?<tr className="fulfillment-editor-row"><td colSpan={8}><PaymentManager row={row} reload={reload}/><DeliveryInvoiceIssuer row={row} reload={reload}/><FulfillmentEditor row={row} reload={reload}/></td></tr>:null}
   </>
@@ -104,13 +105,14 @@ function PaymentManager({ row, reload }: { row: Row; reload: () => Promise<void>
     {transactions.length > 0 && <div className="payment-history">
       {transactions.map(item => <div key={text(item.id)}>
         <span>
-          <b>{item.provider === "PAPER_CHECK" ? "Paper check" : text(item.operation)}</b> · {money(item.amountCents)}
+          <b>{item.provider === "ACCOUNT_CREDIT" ? "Account credit" : item.provider === "PAPER_CHECK" ? "Paper check" : text(item.operation)}</b> · {money(item.amountCents)}
           <small>{date(item.createdAt)} · {text(item.message)}</small>
         </span>
         <span className="admin-pill">{text(item.status)}{item.transactionId ? ` · ${text(item.transactionId)}` : ""}</span>
       </div>)}
     </div>}
     <RecordPaperCheck invoice={row} reload={reload} />
+    <ApplyAccountCredit invoice={row} reload={reload} />
     {refundable > 0 && status !== "VOIDED" && <div className="fulfillment-actions">
       {canVoid && <button type="button" className="admin-button danger" disabled={busy} onClick={() => void act("VOID")}>Void unsettled payment</button>}
       <button type="button" className="admin-button" disabled={busy} onClick={() => void act("REFUND")}>Refund payment</button>

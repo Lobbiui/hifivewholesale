@@ -9,6 +9,7 @@ import { issueInvoiceNumber } from "@/lib/server/invoice-number";
 import { publicSiteOrigin } from "@/lib/server/public-origin";
 import { sellingUnits, type SellingUnit } from "@/lib/selling-unit";
 import { invoiceFeeCents, invoiceFeeSchema, MAX_INVOICE_TOTAL_CENTS } from "@/lib/invoice-fee";
+import { unpaidEditableOrderSql, orderEditBlockersSql } from "@/lib/server/editable-order";
 import {
   cardFeeChargingEnabled,
   NET_15_DEPOSIT_BPS,
@@ -50,7 +51,13 @@ const invoiceFields = {
   items: z.array(z.union([catalogItem, customItem])).min(1).max(100),
 };
 const createSchema = z.object({ action: z.literal("create"), ...invoiceFields });
-const updateSchema = z.object({ action: z.literal("update"), id: z.string().min(1), ...invoiceFields });
+const updateSchema = z.object({
+  action: z.literal("update"),
+  id: z.string().min(1),
+  expectedRevision: z.string().max(60).optional(),
+  issueCustomerOrder: z.boolean().default(false),
+  ...invoiceFields,
+});
 const voidSchema = z.object({ action: z.literal("void"), id: z.string().min(1) });
 const input = z.discriminatedUnion("action", [createSchema, updateSchema, voidSchema]);
 
@@ -111,14 +118,10 @@ export async function GET() {
               r.card_fee_rate_bps,r.card_fee_paid_cents,r.amount_paid_cents,
               r.invoice_fee_name,r.invoice_fee_rate_bps,r.invoice_fee_cents,
               r.estimated_total_cents,r.payment_status,r.commission_rate_bps,r.state,r.amount_refunded_cents,
-              r.commission_earned_cents,o.display_name AS customer,rep.display_name AS sales_rep,
+              r.commission_earned_cents,r.order_source,r.updated_at::text AS revision,r.submitted_at,
+              o.display_name AS customer,rep.display_name AS sales_rep,
               CURRENT_TIMESTAMP<r.invoice_expires_at AND r.invoice_status<>'VOID' AS invoice_available,
-              CURRENT_TIMESTAMP<r.invoice_expires_at AND r.invoice_status='ISSUED'
-                AND r.payment_status='UNPAID'
-                AND NOT EXISTS (
-                  SELECT 1 FROM payment_transactions pending
-                  WHERE pending.order_request_id=r.id AND pending.status='PENDING'
-                ) AS can_edit,
+              (${unpaidEditableOrderSql} AND ${orderEditBlockersSql}) AS can_edit,
               (SELECT COALESCE(jsonb_agg(CASE WHEN i.product_snapshot_json->>'lineType'='CUSTOM'
                 THEN jsonb_build_object(
                   'description',i.product_name_snapshot,'quantity',i.quantity_cases,
@@ -128,14 +131,16 @@ export async function GET() {
                 ) ELSE jsonb_build_object(
                 'variantId',COALESCE(i.product_snapshot_json->>'variantId',split_part(i.catalog_product_id,':',2)),
                 'quantity',i.quantity_cases,
+                'savedPriceCents',i.case_price_cents,
                 'customCasePriceCents',CASE WHEN i.product_snapshot_json->>'customPrice'='true'
                   THEN i.case_price_cents ELSE NULL END
               ) END ORDER BY (i.product_snapshot_json->>'linePosition')::int NULLS LAST,i.created_at,i.id),'[]'::jsonb)
               FROM order_request_items i WHERE i.order_request_id=r.id) AS items
          FROM order_requests r JOIN organizations o ON o.id=r.organization_id
          LEFT JOIN users rep ON rep.id=r.sales_rep_user_id
-        WHERE r.order_source='MANUAL_INVOICE'
-          AND ($1::boolean=FALSE OR r.sales_rep_user_id=$2)
+        WHERE (r.order_source='MANUAL_INVOICE' AND ($1::boolean=FALSE OR r.sales_rep_user_id=$2))
+           OR (r.order_source='BUYER_CHECKOUT' AND $1::boolean=FALSE
+             AND ${unpaidEditableOrderSql})
         ORDER BY r.submitted_at DESC LIMIT 200`,
       [repFilter, staff.id],
     ),
@@ -225,11 +230,8 @@ export async function POST(request: Request) {
           `SELECT COALESCE(i.product_snapshot_json->>'variantId',split_part(i.catalog_product_id,':',2)) AS variant_id,
                   i.case_price_cents
              FROM order_request_items i JOIN order_requests r ON r.id=i.order_request_id
-            WHERE r.id=$1 AND r.order_source='MANUAL_INVOICE' AND r.invoice_status='ISSUED'
-              AND r.payment_status='UNPAID' AND CURRENT_TIMESTAMP<r.invoice_expires_at
-              AND NOT EXISTS (SELECT 1 FROM payment_transactions pending
-                WHERE pending.order_request_id=r.id AND pending.status='PENDING')
-              AND ($3::boolean=FALSE OR r.sales_rep_user_id=$2)`,
+            WHERE r.id=$1 AND ${unpaidEditableOrderSql}
+              AND ($3::boolean=FALSE OR (r.order_source='MANUAL_INVOICE' AND r.sales_rep_user_id=$2))`,
           [data.id, staff.id, staff.role === "SALES_REP"],
         )
       : Promise.resolve({ rows: [] }),
@@ -241,7 +243,8 @@ export async function POST(request: Request) {
 
   if (!customPricingEnabled && data.items.some((item) => "description" in item || item.customCasePriceCents != null))
     return NextResponse.json({ ok: false, message: "Custom pricing is not enabled for this sales representative." }, { status: 403 });
-  if (catalogItems.some((item) => byId.get(item.variantId)!.case_price_cents === null && item.customCasePriceCents == null))
+  if (catalogItems.some((item) => byId.get(item.variantId)!.case_price_cents === null &&
+      item.customCasePriceCents == null && priorPriceByVariant.get(item.variantId) == null))
     return NextResponse.json({ ok: false, message: "A selected item requires a selling price." }, { status: 422 });
 
   const priced: PricedInvoiceItem[] = data.items.map((item) => {
@@ -312,26 +315,36 @@ export async function POST(request: Request) {
         invoice_fee_name: string | null;
         invoice_fee_rate_bps: number;
         invoice_fee_cents: number;
+        order_source: string;
+        buyer_user_id: string;
+        contact_email: string;
+        revision: string;
       }>(
         `SELECT order_number,invoice_number,organization_id,sales_rep_user_id,fulfillment_method,
                 purchase_order_number,shipping_cents,estimated_total_cents,invoice_notes,customer_invoice_notes,
                 payment_terms,card_fee_rate_bps,sales_tax_cents,
-                invoice_fee_name,invoice_fee_rate_bps,invoice_fee_cents
-           FROM order_requests
-          WHERE id=$1 AND order_source='MANUAL_INVOICE' AND invoice_status='ISSUED'
-            AND payment_status='UNPAID' AND CURRENT_TIMESTAMP<invoice_expires_at
-            AND ($3::boolean=FALSE OR sales_rep_user_id=$2)
+                invoice_fee_name,invoice_fee_rate_bps,invoice_fee_cents,order_source,buyer_user_id,contact_email,
+                updated_at::text AS revision
+           FROM order_requests r
+          WHERE id=$1 AND ${unpaidEditableOrderSql}
+            AND ($3::boolean=FALSE OR (r.order_source='MANUAL_INVOICE' AND r.sales_rep_user_id=$2))
           FOR UPDATE`,
         [data.id, staff.id, staff.role === "SALES_REP"],
       );
       const prior = existing.rows[0];
       if (!prior) return null;
+      const buyerOrder = prior.order_source === "BUYER_CHECKOUT";
+      if ((buyerOrder || data.expectedRevision !== undefined) && prior.revision !== data.expectedRevision)
+        return "stale" as const;
+      if (buyerOrder && (prior.organization_id !== data.customerId || prior.fulfillment_method !== data.fulfillmentMethod))
+        return "buyer-details" as const;
       const customerInvoiceNotes = data.customerInvoiceNotes ?? prior.customer_invoice_notes ?? "";
-      const pendingPayment = await transaction.query(
-        "SELECT 1 FROM payment_transactions WHERE order_request_id=$1 AND status='PENDING' LIMIT 1",
+      const editable = await transaction.query(
+        `SELECT 1 FROM order_requests r WHERE r.id=$1 AND ${orderEditBlockersSql}`,
         [data.id],
       );
-      if (pendingPayment.rows.length) return null;
+      if (!editable.rows.length) return null;
+      const issue = buyerOrder && data.issueCustomerOrder;
       const priorFee = prior.invoice_fee_name
         ? { name: prior.invoice_fee_name, rateBps: prior.invoice_fee_rate_bps }
         : null;
@@ -343,6 +356,8 @@ export async function POST(request: Request) {
       const totalCents = feeBaseCents + feeCents;
       if (totalCents < 1 || totalCents > MAX_INVOICE_TOTAL_CENTS) return "invalid-total" as const;
       if (feeCents > 0 && cardFeeRateBps > 0) return "combined-fees" as const;
+      const invoiceNumber = issue ? await issueInvoiceNumber(transaction) : prior.invoice_number;
+      const recipient = buyerOrder ? prior.contact_email : customer.rows[0].email;
       await transaction.query(
         `UPDATE order_requests SET
            organization_id=$2,buyer_user_id=$3,fulfillment_method=$4,contact_email=$5,
@@ -352,35 +367,52 @@ export async function POST(request: Request) {
            payment_terms=$14,deposit_percent_bps=$15,minimum_installment_percent_bps=$16,
            card_fee_rate_bps=$17,invoice_fee_name=$18,invoice_fee_rate_bps=$19,invoice_fee_cents=$20,
            customer_invoice_notes=NULLIF($21,''),
-           payment_due_at=invoice_issued_at+CASE WHEN $14='NET_15' THEN INTERVAL '15 days' ELSE INTERVAL '0 days' END,
+           payment_due_at=CASE WHEN $22 OR invoice_issued_at IS NOT NULL
+             THEN COALESCE(invoice_issued_at,CURRENT_TIMESTAMP)+CASE WHEN $14='NET_15' THEN INTERVAL '15 days' ELSE INTERVAL '0 days' END
+             ELSE payment_due_at END,
+           invoice_number=$23,pricing_pending=FALSE,
+           order_source=CASE WHEN $22 THEN 'MANUAL_INVOICE' ELSE order_source END,
+           state=CASE WHEN $22 THEN 'READY_FOR_CHECKOUT' ELSE state END,
+           invoice_status=CASE WHEN $22 THEN 'ISSUED' ELSE invoice_status END,
+           invoice_issued_at=CASE WHEN $22 THEN CURRENT_TIMESTAMP ELSE invoice_issued_at END,
+           invoice_expires_at=CASE WHEN $22 THEN CURRENT_TIMESTAMP+INTERVAL '30 days' ELSE invoice_expires_at END,
+           created_by_user_id=CASE WHEN $22 THEN $24 ELSE created_by_user_id END,
+           payment_provider=CASE WHEN $22 THEN 'AUTHORIZE_NET' ELSE payment_provider END,
            updated_at=CURRENT_TIMESTAMP
          WHERE id=$1`,
-        [data.id, data.customerId, customer.rows[0].buyer_user_id, data.fulfillmentMethod,
-          customer.rows[0].email, data.purchaseOrder, subtotalCents, hdcpTaxCents,
+        [data.id, data.customerId, buyerOrder ? prior.buyer_user_id : customer.rows[0].buyer_user_id, data.fulfillmentMethod,
+          recipient, data.purchaseOrder, subtotalCents, hdcpTaxCents,
           data.shippingCents,totalCents,salesRepId,data.notes,commissionRateBps,
           data.paymentTerms,depositPercentBps,minimumInstallmentPercentBps,cardFeeRateBps,
-          fee?.name ?? null,fee?.rateBps ?? 0,feeCents,customerInvoiceNotes],
+          fee?.name ?? null,fee?.rateBps ?? 0,feeCents,customerInvoiceNotes,issue,invoiceNumber,staff.id],
       );
       await replaceInvoiceItems(transaction, data.id, priced);
       await transaction.query(
         `INSERT INTO audit_events (id,actor_user_id,organization_id,action,aggregate_type,aggregate_id,before_json,after_json)
-         VALUES ($1,$2,$3,'MANUAL_INVOICE_UPDATED','ORDER_REQUEST',$4,$5,$6)`,
+         VALUES ($1,$2,$3,$7,'ORDER_REQUEST',$4,$5,$6)`,
         [randomUUID(), staff.id, data.customerId, data.id, prior,
           { orderNumber: prior.order_number, totalCents, salesRepId, fulfillmentMethod: data.fulfillmentMethod,
             itemCount: priced.length,paymentTerms:data.paymentTerms,cardFeeRateBps,invoiceFee:fee,invoiceFeeCents:feeCents,
-            customerInvoiceNotes }],
+            customerInvoiceNotes, invoiceNumber },
+          issue ? "BUYER_ORDER_INVOICE_ISSUED" : buyerOrder ? "BUYER_ORDER_UPDATED" : "MANUAL_INVOICE_UPDATED"],
       );
-      const displayNumber = prior.invoice_number ?? prior.order_number;
+      const displayNumber = invoiceNumber ?? prior.order_number;
+      const invoice = { id: data.id, orderNumber: displayNumber, totalCents };
+      if (buyerOrder && !issue) return { invoice, orderSaved: true };
       const notification = await queueAndSendEmail(transaction, {
-        templateKey: "manual_invoice_updated",
-        recipient: customer.rows[0].email,
-        subject: `Updated HiFive invoice ${displayNumber}`,
-        text: `HiFive Supply updated invoice ${displayNumber}. The revised total is $${(totalCents / 100).toFixed(2)}. Sign in to your buyer account to review and pay it before the original expiration date: ${publicSiteOrigin(request)}/account`,
+        templateKey: issue ? "manual_invoice_issued" : "manual_invoice_updated",
+        recipient,
+        subject: issue ? `HiFive invoice ${displayNumber}` : `Updated HiFive invoice ${displayNumber}`,
+        text: `HiFive Supply ${issue ? "issued" : "updated"} invoice ${displayNumber} for $${(totalCents / 100).toFixed(2)}. Sign in to review and pay: ${publicSiteOrigin(request)}/account`,
       });
-      return { invoice: { id: data.id, orderNumber: displayNumber, totalCents }, emailSent: notification.delivered };
+      return { invoice, emailSent: notification.delivered };
     });
     if (!updated)
-      return NextResponse.json({ ok: false, message: "Only an unpaid, active invoice may be edited." }, { status: 422 });
+      return NextResponse.json({ ok: false, message: "Only an unpaid order or invoice with no payment or shipment in progress may be edited." }, { status: 409 });
+    if (updated === "stale")
+      return NextResponse.json({ ok: false, message: "The order changed. Reload it before saving." }, { status: 409 });
+    if (updated === "buyer-details")
+      return NextResponse.json({ ok: false, message: "The customer and fulfillment method must match the original order." }, { status: 422 });
     if (updated === "invalid-total") return invalidTotal();
     if (updated === "combined-fees") return combinedFees();
     return NextResponse.json({ ok: true, ...updated });
