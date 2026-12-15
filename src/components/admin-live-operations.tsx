@@ -6,14 +6,17 @@ import { AdminSalesReports } from "@/components/admin-sales-reports";
 import { canIssueDeliveryInvoice, requiresFulfillmentQuote } from "@/lib/delivery-quote";
 import { shippingAddressLines, type ShippingAddress } from "@/lib/order-shipping-address";
 import { InvoiceFeeFields, type InvoiceFeeFieldsValue } from "@/components/invoice-fee-fields";
-import { RecordPaperCheck } from "@/components/record-paper-check";
+import { RecordOfflinePayment } from "@/components/record-offline-payment";
 import { ApplyAccountCredit } from "@/components/admin-account-credit";
+import { offlinePaymentLabels } from "@/lib/offline-payment";
 type Row=Record<string,unknown>;type Data={orders:Row[];customers:Row[];brands:Row[];loyalty:Row|null;promotions:Row[];blogs:Row[];distributors:Row[];tiers:Row[];markets:Row[];emails:Row[];contacts:Row[]};
 const empty:Data={orders:[],customers:[],brands:[],loyalty:null,promotions:[],blogs:[],distributors:[],tiers:[],markets:[],emails:[],contacts:[]};
 function useOperations(){const [data,setData]=useState<Data>(empty),[message,setMessage]=useState("Loading…");const load=useCallback(async()=>{const response=await fetch("/api/admin/operations",{cache:"no-store"});const result=await response.json() as Data;if(!response.ok)throw new Error();setData(result);setMessage("")},[]);useEffect(()=>{const initial=window.setTimeout(()=>void load().catch(()=>setMessage("Operational records could not be loaded.")),0);return()=>window.clearTimeout(initial)},[load]);const mutate=async(payload:Row)=>{const response=await fetch("/api/admin/operations",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});if(!response.ok){setMessage("The change could not be saved.");return false}setMessage("Saved.");await load();return true};return{data,message,mutate,load}}
 function Head({eyebrow,title,copy}:{eyebrow:string;title:string;copy:string}){return <div className="admin-section-head"><div><span className="eyebrow">{eyebrow}</span><h2>{title}</h2><p>{copy}</p></div></div>}
 const text=(value:unknown)=>String(value??"");const date=(value:unknown)=>value?new Date(String(value)).toLocaleString():"—";const money=(value:unknown)=>value==null?"Pending":new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"}).format(Number(value)/100);
-const approvedPaperCheck = (payment: Row) => payment.provider === "PAPER_CHECK" && payment.status === "APPROVED";
+const approvedOfflinePayment = (payment: Row) =>
+  (payment.provider === "PAPER_CHECK" || payment.provider === "CASH") && payment.status === "APPROVED";
+const paymentLabels: Record<string, string> = { ...offlinePaymentLabels, ACCOUNT_CREDIT: "Account credit" };
 export function LiveOrders({editOrder}:{editOrder:(id:string)=>void}){
   const {data,message,mutate,load}=useOperations();
   const [expanded,setExpanded]=useState("");
@@ -28,6 +31,7 @@ export function LiveOrders({editOrder}:{editOrder:(id:string)=>void}){
 
 function FragmentOrder({row,open,toggle,mutate,note,reload,editOrder}:{row:Row;open:boolean;toggle:()=>void;mutate:(payload:Row)=>Promise<boolean>;note:(row:Row)=>void;reload:()=>Promise<void>;editOrder:()=>void}){
   const payments = Array.isArray(row.payment_transactions) ? row.payment_transactions as Row[] : [];
+  const offlinePayment = payments.find(approvedOfflinePayment);
   return <>
     <tr>
       <td><b>{text(row.invoice_number)||text(row.order_number)}</b><small>{date(row.submitted_at)} · PO {text(row.purchase_order_number)||"—"}</small></td>
@@ -35,7 +39,7 @@ function FragmentOrder({row,open,toggle,mutate,note,reload,editOrder}:{row:Row;o
       <td>{text(row.cases)}</td><td>{money(row.estimated_total_cents)}<small>{money(row.subtotal_cents)} merchandise · {money(row.hdcp_tax_cents)} TN HDCP tax{Number(row.shipping_cents??0)>0?` · ${money(row.shipping_cents)} shipping`:""}</small>
         {Number(row.invoice_fee_cents) > 0 && <small>{text(row.invoice_fee_name)} · {money(row.invoice_fee_cents)}</small>}
       </td><td><b>{text(row.payment_status).replaceAll("_"," ")||"UNPAID"}</b><small>{text(row.payment_account_type)} {text(row.payment_masked_account)}</small>
-        {payments.some(approvedPaperCheck) && <button type="button" className="link-button" onClick={toggle} aria-expanded={open}>Review paper check</button>}
+        {offlinePayment && <button type="button" className="link-button" onClick={toggle} aria-expanded={open}>{offlinePayment.provider === "CASH" ? "Review cash payment" : "Review paper check"}</button>}
       </td>
       <td><select value={text(row.state)} onChange={event=>void mutate({action:"order_status",id:row.id,state:event.target.value})}><option>SUBMITTED_FOR_REVIEW</option><option>PRICING_REVIEW</option><option>READY_FOR_CHECKOUT</option><option>CONVERTED</option><option>DECLINED</option></select></td>
       <td><b>{text(row.shipping_status).replaceAll("_"," ")||"Not scheduled"}</b><small>{text(row.shipping_method).replaceAll("_"," ")||text(row.fulfillment_method)}</small></td>
@@ -62,8 +66,8 @@ function PaymentManager({ row, reload }: { row: Row; reload: () => Promise<void>
       (item.operation === "REFUND" || item.operation === "VOID"))
     .reduce((total, item) => total + Number(item.principalCents), 0) : 0;
   const refundable = Math.min(paid - refunded, Number(charge?.principalCents ?? 0) - cardRefunded);
-  const canVoid = status === "PAID" && refundable === paid && !transactions.some(approvedPaperCheck);
-  const canReverseCheck = status === "PAID" && row.invoice_status === "PAID" &&
+  const canVoid = status === "PAID" && refundable === paid && !transactions.some(approvedOfflinePayment);
+  const canReverseOfflinePayment = status === "PAID" && row.invoice_status === "PAID" &&
     row.order_source === "MANUAL_INVOICE" && row.state !== "DECLINED" && refunded === 0;
 
   async function act(action: "VOID" | "REFUND") {
@@ -84,10 +88,12 @@ function PaymentManager({ row, reload }: { row: Row; reload: () => Promise<void>
     await submitPaymentAction({ action, ...(amountCents ? { amountCents } : {}) });
   }
 
-  function undoCheck(payment: Row) {
+  function undoOfflinePayment(payment: Row) {
     const invoiceNumber = text(row.invoice_number) || text(row.order_number);
-    if (window.confirm(`Undo the ${money(payment.amountCents)} paper check entry for invoice ${invoiceNumber}? Confirm that no check payment was received.`))
-      void submitPaymentAction({ action: "REVERSE_CHECK", paymentId: payment.id });
+    const cash = payment.provider === "CASH";
+    const label = cash ? "cash payment" : "paper check";
+    if (window.confirm(`Undo the ${money(payment.amountCents)} ${label} entry for invoice ${invoiceNumber}? Confirm this entry was recorded by mistake.`))
+      void submitPaymentAction({ action: cash ? "REVERSE_CASH" : "REVERSE_CHECK", paymentId: payment.id });
   }
 
   async function submitPaymentAction(payload: Row) {
@@ -121,16 +127,16 @@ function PaymentManager({ row, reload }: { row: Row; reload: () => Promise<void>
     {transactions.length > 0 && <div className="payment-history">
       {transactions.map(item => <div key={text(item.id)}>
         <span>
-          <b>{item.provider === "ACCOUNT_CREDIT" ? "Account credit" : item.provider === "PAPER_CHECK" ? "Paper check" : text(item.operation)}</b> · {money(item.amountCents)}
+          <b>{paymentLabels[text(item.provider)] ?? text(item.operation)}</b> · {money(item.amountCents)}
           <small>{date(item.createdAt)} · {text(item.message)}</small>
         </span>
         <div className="paper-check-actions">
           <span className="admin-pill">{text(item.status)}{item.transactionId ? ` · ${text(item.transactionId)}` : ""}</span>
-          {canReverseCheck && approvedPaperCheck(item) && <button type="button" className="admin-button" disabled={busy} onClick={() => undoCheck(item)}>Undo paper check</button>}
+          {canReverseOfflinePayment && approvedOfflinePayment(item) && <button type="button" className="admin-button" disabled={busy} onClick={() => undoOfflinePayment(item)}>{item.provider === "CASH" ? "Undo cash payment" : "Undo paper check"}</button>}
         </div>
       </div>)}
     </div>}
-    <RecordPaperCheck invoice={row} reload={reload} />
+    <RecordOfflinePayment invoice={row} reload={reload} />
     <ApplyAccountCredit invoice={row} reload={reload} />
     {refundable > 0 && status !== "VOIDED" && <div className="fulfillment-actions">
       {canVoid && <button type="button" className="admin-button danger" disabled={busy} onClick={() => void act("VOID")}>Void unsettled payment</button>}

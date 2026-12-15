@@ -5,7 +5,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "re
 import { sellingUnitLabel, normalizeSellingUnit, type SellingUnit } from "@/lib/selling-unit";
 import { hdcpTaxProfiles, hdcpTaxProfileLabels, hdcpTaxValueLabels, type HdcpTaxProfile } from "@/lib/hdcp-tax";
 import { InvoiceFeeFields, type InvoiceFeeFieldsValue } from "@/components/invoice-fee-fields";
-import { RecordPaperCheck } from "@/components/record-paper-check";
+import { RecordOfflinePayment } from "@/components/record-offline-payment";
 import { ApplyAccountCredit } from "@/components/admin-account-credit";
 
 type Row = Record<string, unknown>;
@@ -613,7 +613,7 @@ export function AdminSalesWorkspace({ editOrderId = "" }: { editOrderId?: string
                   </td>
                   <td>
                     {Boolean(row.can_edit) ? <button type="button" className="admin-button" onClick={() => editInvoice(row)}><Pencil/>{buyerOrder ? "Edit order" : "Edit"}</button> : <small>Editing unavailable</small>}
-                    {isInvoiceAdmin && <RecordPaperCheck invoice={row} reload={load} />}
+                    {isInvoiceAdmin && <RecordOfflinePayment invoice={row} reload={load} />}
                     {isInvoiceAdmin && <ApplyAccountCredit invoice={row} reload={load} />}
                   </td>
                 </tr>

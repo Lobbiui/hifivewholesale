@@ -3,6 +3,7 @@
 import { BarChart3, Download, RefreshCw, ReceiptText, RotateCcw, WalletCards } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { sellingUnitLabel } from "@/lib/selling-unit";
+import { offlinePaymentLabels } from "@/lib/offline-payment";
 
 type Row = Record<string, unknown>;
 type ReportData = {
@@ -18,6 +19,7 @@ const periods = [
   ["LAST_7_DAYS", "Last 7 days"], ["LAST_30_DAYS", "Last 30 days"],
   ["THIS_MONTH", "This month"], ["LAST_MONTH", "Last month"], ["ALL", "All time"],
 ] as const;
+const paymentLabels: Record<string, string> = { ...offlinePaymentLabels, ACCOUNT_CREDIT: "Account credit" };
 const text = (value: unknown) => String(value ?? "");
 const money = (value: unknown) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(Number(value ?? 0) / 100);
 const paidDate = (value: unknown) => value ? new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short", timeZone: "America/Chicago" }).format(new Date(String(value))) : "—";
@@ -66,7 +68,7 @@ export function AdminSalesReports() {
       <button type="button" className="admin-button" onClick={reset}><RotateCcw/>Reset filters</button>
       <a className="admin-button primary" href={csvUrl}><Download/>Download filtered CSV</a>
     </div>
-    <div className="admin-table-wrap"><table><thead><tr><th>Paid</th><th>Invoice</th><th>Customer</th><th>Items</th><th>Principal</th><th>Card fee</th><th>Recorded</th></tr></thead><tbody>{data.sales.length ? data.sales.map((row) => <tr key={text(row.id)}><td>{paidDate(row.paid_at)}</td><td><b>{text(row.invoice_number)}</b><small>{text(row.fulfillment_method).replaceAll("_", " ")}</small></td><td>{text(row.customer)}</td><td>{(Array.isArray(row.items) ? row.items as Row[] : []).map((line, index) => <small key={`${text(line.name)}-${index}`}>{text(line.name)} · {text(line.quantity)} {sellingUnitLabel(line.sellingUnit, Number(line.quantity))}</small>)}</td><td>{money(row.principal_amount_cents)}</td><td>{money(row.card_fee_cents)}</td><td><b>{money(row.amount_paid_cents)}</b><small>{row.provider === "ACCOUNT_CREDIT" ? "Account credit" : row.provider === "PAPER_CHECK" ? "Paper check" : "Card payment"}</small></td></tr>) : <tr><td colSpan={7}>No paid sales match these filters.</td></tr>}</tbody></table></div>
+    <div className="admin-table-wrap"><table><thead><tr><th>Paid</th><th>Invoice</th><th>Customer</th><th>Items</th><th>Principal</th><th>Card fee</th><th>Recorded</th></tr></thead><tbody>{data.sales.length ? data.sales.map((row) => <tr key={text(row.id)}><td>{paidDate(row.paid_at)}</td><td><b>{text(row.invoice_number)}</b><small>{text(row.fulfillment_method).replaceAll("_", " ")}</small></td><td>{text(row.customer)}</td><td>{(Array.isArray(row.items) ? row.items as Row[] : []).map((line, index) => <small key={`${text(line.name)}-${index}`}>{text(line.name)} · {text(line.quantity)} {sellingUnitLabel(line.sellingUnit, Number(line.quantity))}</small>)}</td><td>{money(row.principal_amount_cents)}</td><td>{money(row.card_fee_cents)}</td><td><b>{money(row.amount_paid_cents)}</b><small>{paymentLabels[text(row.provider)] ?? "Card payment"}</small></td></tr>) : <tr><td colSpan={7}>No paid sales match these filters.</td></tr>}</tbody></table></div>
     <div className="gate-message invoice-retention-notice"><b>Accounting history remains available</b><span>Invoice PDFs expire after 30 days, but paid sales, refunds, product details, and exports remain in this report.</span></div>
     <div className="admin-card export-list"><h3>Additional CSV exports</h3>{exports.map(([type,label]) => <a className="setting-row" href={`/api/admin/exports/${type}`} key={type}><span>{label}</span><b>Download CSV</b></a>)}</div>
   </>;
