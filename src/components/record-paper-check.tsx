@@ -52,6 +52,7 @@ export function RecordPaperCheck({ invoice, reload }: { invoice: InvoiceRow; rel
       setNotice(result.message || "The check could not be recorded.");
       if (!response.ok) return;
       setOpen(false);
+      attempt.current = null;
       await reload().catch(() => setNotice("Check recorded. Refresh to see the updated invoice."));
     } catch {
       setNotice("Refresh the invoice to confirm whether the check was recorded.");

@@ -5,7 +5,7 @@ import { getAdminIdentity, hasValidRequestOrigin } from "@/lib/server/admin-auth
 import { getAuthorizeNetConfig, refundAuthorizeNet, voidAuthorizeNet } from "@/lib/server/authorize-net";
 import { getDatabase } from "@/lib/server/database";
 import { MAX_INVOICE_TOTAL_CENTS } from "@/lib/invoice-fee";
-import { recordPaperCheck } from "@/lib/server/paper-check";
+import { recordPaperCheck, reversePaperCheck } from "@/lib/server/paper-check";
 import { applyAccountCredit } from "@/lib/server/account-credit";
 
 export const runtime = "nodejs";
@@ -25,6 +25,11 @@ const schema = z.discriminatedUnion("action", [
     expectedBalanceCents: z.number().int().positive().max(MAX_INVOICE_TOTAL_CENTS),
     checkNumber: z.string().trim().max(40).default(""),
     idempotencyKey: z.string().uuid(),
+  }).strict(),
+  z.object({
+    action: z.literal("REVERSE_CHECK"),
+    orderId: z.string().min(1).max(200),
+    paymentId: z.string().min(1).max(200),
   }).strict(),
   z.object({ action: z.literal("VOID"), orderId: z.string().min(1).max(200) }).strict(),
   z
@@ -69,6 +74,10 @@ export async function POST(request: Request) {
       { ok: result.status < 300, message: result.message },
       { status: result.status },
     );
+  }
+  if (action.action === "REVERSE_CHECK") {
+    const result = await reversePaperCheck(database, admin.id, action);
+    return NextResponse.json({ ok: result.status < 300, message: result.message }, { status: result.status });
   }
   if (!getAuthorizeNetConfig().configured)
     return NextResponse.json(
