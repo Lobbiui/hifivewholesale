@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState, type FormEvent } from "react";
+import type { OfflinePaymentProvider } from "@/lib/offline-payment";
 
 type InvoiceRow = {
   id?: unknown;
@@ -14,8 +15,8 @@ type InvoiceRow = {
 
 const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 
-export function RecordPaperCheck({ invoice, reload }: { invoice: InvoiceRow; reload: () => Promise<unknown> }) {
-  const [open, setOpen] = useState(false);
+export function RecordOfflinePayment({ invoice, reload }: { invoice: InvoiceRow; reload: () => Promise<unknown> }) {
+  const [method, setMethod] = useState<OfflinePaymentProvider | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const attempt = useRef<{ body: string; key: string } | null>(null);
@@ -25,16 +26,16 @@ export function RecordPaperCheck({ invoice, reload }: { invoice: InvoiceRow; rel
     ["ISSUED", "PARTIALLY_PAID"].includes(String(invoice.invoice_status)) &&
     ["UNPAID", "PARTIALLY_PAID"].includes(String(invoice.payment_status));
   const amount = dollars.format(balance / 100);
+  const cash = method === "CASH";
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !eligible) return;
-    const checkNumber = String(new FormData(event.currentTarget).get("checkNumber") ?? "").trim();
+    if (busy || !eligible || !method) return;
     const body = {
-      action: "RECORD_CHECK",
+      action: cash ? "RECORD_CASH" : "RECORD_CHECK",
       orderId: String(invoice.id),
       expectedBalanceCents: balance,
-      checkNumber,
+      ...(cash ? {} : { checkNumber: String(new FormData(event.currentTarget).get("checkNumber") ?? "").trim() }),
     };
     const serialized = JSON.stringify(body);
     if (attempt.current?.body !== serialized)
@@ -49,32 +50,37 @@ export function RecordPaperCheck({ invoice, reload }: { invoice: InvoiceRow; rel
         body: JSON.stringify({ ...body, idempotencyKey: attempt.current.key }),
       });
       const result = await response.json() as { message?: string };
-      setNotice(result.message || "The check could not be recorded.");
+      setNotice(result.message || "The payment could not be recorded.");
       if (!response.ok) return;
-      setOpen(false);
+      setMethod(null);
       attempt.current = null;
-      await reload().catch(() => setNotice("Check recorded. Refresh to see the updated invoice."));
+      await reload().catch(() => setNotice("Payment recorded. Refresh to see the updated invoice."));
     } catch {
-      setNotice("Refresh the invoice to confirm whether the check was recorded.");
+      setNotice("Refresh the invoice to confirm whether the payment was recorded.");
     } finally {
       setBusy(false);
     }
   }
 
   return <>
-    {eligible && (open ? (
+    {eligible && (method ? (
       <form onSubmit={submit} className="paper-check-form">
-        <label>Check number (optional)<input name="checkNumber" maxLength={40} disabled={busy} /></label>
-        <small>This records an already received check for the full remaining balance of {amount}.</small>
+        {!cash && <label>Check number (optional)<input name="checkNumber" maxLength={40} disabled={busy} /></label>}
+        <small>Confirm you received {amount} {cash ? "in cash" : "by paper check"} for the full remaining balance.</small>
         <div className="paper-check-actions">
           <button className="admin-button primary" disabled={busy}>{busy ? "Recording…" : `Record ${amount}`}</button>
-          <button type="button" className="admin-button" disabled={busy} onClick={() => setOpen(false)}>Cancel</button>
+          <button type="button" className="admin-button" disabled={busy} onClick={() => setMethod(null)}>Cancel</button>
         </div>
       </form>
     ) : (
-      <button type="button" className="admin-button" onClick={() => { setOpen(true); setNotice(""); }}>
-        Record paper check
-      </button>
+      <div className="paper-check-actions">
+        <button type="button" className="admin-button" onClick={() => { setMethod("PAPER_CHECK"); setNotice(""); }}>
+          Record paper check
+        </button>
+        <button type="button" className="admin-button" onClick={() => { setMethod("CASH"); setNotice(""); }}>
+          Record cash payment
+        </button>
+      </div>
     ))}
     {notice && <small role="status">{notice}</small>}
   </>;

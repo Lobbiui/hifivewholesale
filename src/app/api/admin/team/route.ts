@@ -25,7 +25,7 @@ const input = z.discriminatedUnion("action", [
     role: staffRole,
     commissionRate: z.number().min(0).max(100).optional().default(0),
     customPricingEnabled: z.boolean().optional().default(false),
-    customerIds: z.array(z.string()).max(500).optional().default([]),
+    customerIds: z.array(z.string()).default([]),
     setupMethod: z.enum(["ACTIVATION_LINK", "TEMPORARY_PASSWORD"]).default("ACTIVATION_LINK"),
     temporaryPassword: z.string().max(200).optional().default(""),
     reuseBuyerEmail: z.boolean().optional().default(false),
@@ -35,7 +35,7 @@ const input = z.discriminatedUnion("action", [
     id: z.string().min(1),
     commissionRate: z.number().min(0).max(100),
     customPricingEnabled: z.boolean(),
-    customerIds: z.array(z.string()).max(500),
+    customerIds: z.array(z.string()),
   }),
   z.object({
     action: z.literal("status"),
@@ -240,12 +240,12 @@ async function saveSalesSettings(
     "DELETE FROM sales_rep_customer_assignments WHERE sales_rep_user_id=$1",
     [repId],
   );
-  for (const customerId of [...new Set(data.customerIds)]) {
+  if (data.customerIds.length > 0) {
     await transaction.query(
       `INSERT INTO sales_rep_customer_assignments (sales_rep_user_id,organization_id,assigned_by_user_id)
        SELECT $1,o.id,$3 FROM organizations o
-       WHERE o.id=$2 AND o.organization_type='WHOLESALE_BUYER' AND o.status='APPROVED'`,
-      [repId, customerId, actorId],
+       WHERE o.id=ANY($2::text[]) AND o.organization_type='WHOLESALE_BUYER' AND o.status='APPROVED'`,
+      [repId, data.customerIds, actorId],
     );
   }
 }

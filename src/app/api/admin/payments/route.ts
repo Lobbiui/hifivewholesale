@@ -5,11 +5,21 @@ import { getAdminIdentity, hasValidRequestOrigin } from "@/lib/server/admin-auth
 import { getAuthorizeNetConfig, refundAuthorizeNet, voidAuthorizeNet } from "@/lib/server/authorize-net";
 import { getDatabase } from "@/lib/server/database";
 import { MAX_INVOICE_TOTAL_CENTS } from "@/lib/invoice-fee";
-import { recordPaperCheck, reversePaperCheck } from "@/lib/server/paper-check";
+import { recordOfflinePayment, reverseOfflinePayment } from "@/lib/server/offline-payment";
 import { applyAccountCredit } from "@/lib/server/account-credit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const offlinePaymentFields = {
+  orderId: z.string().min(1).max(200),
+  expectedBalanceCents: z.number().int().positive().max(MAX_INVOICE_TOTAL_CENTS),
+  idempotencyKey: z.string().uuid(),
+};
+const reverseOfflinePaymentFields = {
+  orderId: z.string().min(1).max(200),
+  paymentId: z.string().min(1).max(200),
+};
 
 const schema = z.discriminatedUnion("action", [
   z.object({
@@ -21,15 +31,20 @@ const schema = z.discriminatedUnion("action", [
   }).strict(),
   z.object({
     action: z.literal("RECORD_CHECK"),
-    orderId: z.string().min(1).max(200),
-    expectedBalanceCents: z.number().int().positive().max(MAX_INVOICE_TOTAL_CENTS),
+    ...offlinePaymentFields,
     checkNumber: z.string().trim().max(40).default(""),
-    idempotencyKey: z.string().uuid(),
+  }).strict(),
+  z.object({
+    action: z.literal("RECORD_CASH"),
+    ...offlinePaymentFields,
   }).strict(),
   z.object({
     action: z.literal("REVERSE_CHECK"),
-    orderId: z.string().min(1).max(200),
-    paymentId: z.string().min(1).max(200),
+    ...reverseOfflinePaymentFields,
+  }).strict(),
+  z.object({
+    action: z.literal("REVERSE_CASH"),
+    ...reverseOfflinePaymentFields,
   }).strict(),
   z.object({ action: z.literal("VOID"), orderId: z.string().min(1).max(200) }).strict(),
   z
@@ -45,7 +60,7 @@ type PaymentOrder = {
   id: string;
   amount_paid_cents: number;
   amount_refunded_cents: number;
-  has_check: boolean;
+  has_offline_payment: boolean;
 };
 
 type CardCharge = { provider_transaction_id: string; refundable_cents: number };
@@ -68,15 +83,15 @@ export async function POST(request: Request) {
     const result = await applyAccountCredit(database, admin.id, action);
     return NextResponse.json({ ok: result.status < 300, message: result.message }, { status: result.status });
   }
-  if (action.action === "RECORD_CHECK") {
-    const result = await recordPaperCheck(database, admin.id, action);
+  if (action.action === "RECORD_CHECK" || action.action === "RECORD_CASH") {
+    const result = await recordOfflinePayment(database, admin.id, action.action === "RECORD_CASH" ? "CASH" : "PAPER_CHECK", action);
     return NextResponse.json(
       { ok: result.status < 300, message: result.message },
       { status: result.status },
     );
   }
-  if (action.action === "REVERSE_CHECK") {
-    const result = await reversePaperCheck(database, admin.id, action);
+  if (action.action === "REVERSE_CHECK" || action.action === "REVERSE_CASH") {
+    const result = await reverseOfflinePayment(database, admin.id, action.action === "REVERSE_CASH" ? "CASH" : "PAPER_CHECK", action);
     return NextResponse.json({ ok: result.status < 300, message: result.message }, { status: result.status });
   }
   if (!getAuthorizeNetConfig().configured)
@@ -90,7 +105,7 @@ export async function POST(request: Request) {
     const orders = await transaction.query<PaymentOrder>(
       `SELECT id,amount_paid_cents,amount_refunded_cents,
               EXISTS (SELECT 1 FROM payment_transactions p WHERE p.order_request_id=r.id
-                AND p.provider='PAPER_CHECK' AND p.status='APPROVED') AS has_check
+                AND p.provider IN ('PAPER_CHECK','CASH') AND p.status='APPROVED') AS has_offline_payment
          FROM order_requests r WHERE id=$1 FOR UPDATE`,
       [action.orderId],
     );
@@ -115,7 +130,7 @@ export async function POST(request: Request) {
     const available = Math.min(charge.refundable_cents, order.amount_paid_cents - order.amount_refunded_cents);
     if (available < 1)
       return { status: 422, message: "No refundable balance remains on the latest card charge." };
-    if (action.action === "VOID" && (order.has_check || available !== order.amount_paid_cents))
+    if (action.action === "VOID" && (order.has_offline_payment || available !== order.amount_paid_cents))
       return { status: 422, message: "Use Refund payment for an invoice with more than one payment or a prior refund." };
     const amountCents = action.action === "VOID" ? available : action.amountCents;
     if (amountCents > available)
