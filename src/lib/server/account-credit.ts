@@ -17,7 +17,7 @@ async function lockCustomer(db: Database, organizationId: string) {
   return Boolean(result.rows[0]);
 }
 
-export function grantAccountCredit(db: Database, organizationId: string, actorId: string, entry: {
+export function adjustAccountCredit(db: Database, organizationId: string, actorId: string, entry: {
   idempotencyKey: string;
   amountCents: number;
   reason: string;
@@ -25,27 +25,37 @@ export function grantAccountCredit(db: Database, organizationId: string, actorId
   return db.transaction(async tx => {
     if (!await lockCustomer(tx, organizationId))
       return { status: 404, message: "Wholesale account not found." };
+    // Keep the existing key format so a retry of a credit previously granted stays idempotent.
     const id = `credit_grant_${entry.idempotencyKey}`;
+    const deduction = entry.amountCents < 0;
+    const previous = await tx.query<{ organization_id: string; amount_cents: number; reason: string }>(
+      "SELECT organization_id,amount_cents,reason FROM account_credit_entries WHERE id=$1",
+      [id],
+    );
+    const saved = previous.rows[0];
+    if (saved) {
+      const same = saved.organization_id === organizationId && saved.amount_cents === entry.amountCents && saved.reason === entry.reason;
+      return same
+        ? { status: 200, message: deduction ? "This credit was already deducted." : "This credit was already added." }
+        : { status: 409, message: "This credit request has already been used." };
+    }
+    if (deduction && -entry.amountCents > await accountCreditBalance(tx, organizationId))
+      return { status: 409, message: "The deduction exceeds the available account credit." };
+
     const inserted = await tx.query(
       `INSERT INTO account_credit_entries (id,organization_id,amount_cents,reason,recorded_by)
        VALUES ($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING RETURNING id`,
       [id, organizationId, entry.amountCents, entry.reason, actorId],
     );
-    if (!inserted.rows[0]) {
-      const same = await tx.query(
-        "SELECT id FROM account_credit_entries WHERE id=$1 AND organization_id=$2 AND amount_cents=$3 AND reason=$4",
-        [id, organizationId, entry.amountCents, entry.reason],
-      );
-      return same.rows[0]
-        ? { status: 200, message: "This credit was already added." }
-        : { status: 409, message: "This credit request has already been used." };
-    }
+    if (!inserted.rows[0])
+      return { status: 409, message: "This credit request has already been used." };
     await tx.query(
       `INSERT INTO audit_events (id,actor_user_id,organization_id,action,aggregate_type,aggregate_id,after_json)
-       VALUES ($1,$2,$3,'ACCOUNT_CREDIT_ADDED','WHOLESALE_ACCOUNT',$3,$4)`,
-      [randomUUID(), actorId, organizationId, { amountCents: entry.amountCents, reason: entry.reason, entryId: id }],
+       VALUES ($1,$2,$3,$4,'WHOLESALE_ACCOUNT',$3,$5)`,
+      [randomUUID(), actorId, organizationId, deduction ? "ACCOUNT_CREDIT_DEDUCTED" : "ACCOUNT_CREDIT_ADDED",
+        { amountCents: entry.amountCents, reason: entry.reason, entryId: id }],
     );
-    return { status: 201, message: "Account credit added." };
+    return { status: 201, message: deduction ? "Account credit deducted." : "Account credit added." };
   });
 }
 
