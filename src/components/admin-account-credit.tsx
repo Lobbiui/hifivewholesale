@@ -54,14 +54,24 @@ export function AdminAccountCredit({ accountId }: { accountId: string }) {
     return () => window.clearTimeout(timer);
   }, [refresh, setMessage]);
 
-  function addCredit(event: FormEvent<HTMLFormElement>) {
+  function adjustCredit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy || !account) return;
     const form = event.currentTarget;
     const values = new FormData(form);
     const amountCents = Math.round(Number(values.get("amount")) * 100);
     const reason = String(values.get("reason") ?? "").trim();
-    if (!window.confirm(`Add ${money(amountCents)} to this customer's account credit?`)) return;
-    void submit(creditUrl(accountId), { amountCents, reason }, async () => {
+    const submitter = (event.nativeEvent as SubmitEvent).submitter;
+    const deduction = submitter instanceof HTMLButtonElement && submitter.value === "deduct";
+    if (!reason) {
+      setMessage("Enter a note for this credit adjustment.");
+      return;
+    }
+    const confirmation = deduction
+      ? `Deduct ${money(amountCents)} from this customer's account credit?`
+      : `Add ${money(amountCents)} to this customer's account credit?`;
+    if (!window.confirm(confirmation)) return;
+    void submit(creditUrl(accountId), { amountCents: deduction ? -amountCents : amountCents, reason }, async () => {
       form.reset();
       await refresh();
     });
@@ -71,10 +81,13 @@ export function AdminAccountCredit({ accountId }: { accountId: string }) {
     <h3>Account credit</h3>
     {account ? <p><strong>{money(account.balanceCents)}</strong> available</p> : <p>Loading account credit…</p>}
     {message && <p role="status">{message}</p>}
-    {account && <form className="paper-check-form" onSubmit={addCredit}>
+    {account && <form className="paper-check-form" onSubmit={adjustCredit}>
       <label>Credit amount ($)<input name="amount" type="number" min="0.01" max="1000000" step="0.01" required /></label>
       <label>Reason or credit memo reference<input name="reason" maxLength={240} required /></label>
-      <div><button className="admin-button primary" disabled={busy}>Add account credit</button></div>
+      <div className="paper-check-actions">
+        <button className="admin-button primary" value="add" disabled={busy}>Add account credit</button>
+        <button className="admin-button" value="deduct" disabled={busy || account.balanceCents <= 0}>Deduct account credit</button>
+      </div>
     </form>}
     {account && account.history.length > 0 && <div className="payment-history">
       {account.history.map(entry => <div key={String(entry.id)}>
