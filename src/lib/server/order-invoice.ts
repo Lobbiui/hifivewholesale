@@ -27,7 +27,7 @@ export async function createOrderInvoice(database: Database, orderId: string) {
               r.sales_tax_cents,r.shipping_cents,r.payment_status,r.amount_paid_cents,
               r.amount_refunded_cents,r.payment_provider_reference,r.payment_due_at,r.payment_terms,
               r.card_fee_rate_bps,r.card_fee_paid_cents,o.display_name AS company_name,
-              owner.display_name AS contact_name,location.line1,location.line2,location.city,
+              purchaser.display_name AS contact_name,location.line1,location.line2,location.city,
               location.region,location.postal_code,r.shipping_address_json,
               r.invoice_fee_name,r.invoice_fee_cents,r.customer_invoice_notes,
               (SELECT COALESCE(SUM(p.principal_amount_cents),0) FROM payment_transactions p
@@ -36,7 +36,8 @@ export async function createOrderInvoice(database: Database, orderId: string) {
          FROM order_requests r JOIN organizations o ON o.id=r.organization_id
          LEFT JOIN LATERAL (SELECT u.display_name FROM organization_memberships m
            JOIN users u ON u.id=m.user_id AND u.system_role='BUYER' WHERE m.organization_id=o.id
-           ORDER BY CASE WHEN m.membership_role='OWNER' THEN 0 ELSE 1 END,m.created_at LIMIT 1) owner ON TRUE
+           ORDER BY (u.id IS NOT DISTINCT FROM r.buyer_user_id) DESC,
+                    (m.membership_role='OWNER') DESC,m.created_at LIMIT 1) purchaser ON TRUE
          LEFT JOIN LATERAL (SELECT line1,line2,city,region,postal_code FROM customer_locations
            WHERE organization_id=o.id ORDER BY is_primary DESC,created_at LIMIT 1) location ON TRUE
         WHERE r.id=$1`,

@@ -1,12 +1,13 @@
 "use client";
 
 import { Download, FilePlus2, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { sellingUnitLabel, normalizeSellingUnit, type SellingUnit } from "@/lib/selling-unit";
 import { hdcpTaxProfiles, hdcpTaxProfileLabels, hdcpTaxValueLabels, type HdcpTaxProfile } from "@/lib/hdcp-tax";
 import { InvoiceFeeFields, type InvoiceFeeFieldsValue } from "@/components/invoice-fee-fields";
 import { RecordOfflinePayment } from "@/components/record-offline-payment";
 import { ApplyAccountCredit } from "@/components/admin-account-credit";
+import type { ShippingAddress } from "@/lib/order-shipping-address";
 
 type Row = Record<string, unknown>;
 type CatalogLine = {
@@ -68,7 +69,11 @@ export function AdminSalesWorkspace({ editOrderId = "" }: { editOrderId?: string
   const [editingOrderNumber, setEditingOrderNumber] = useState("");
   const [editingRevision, setEditingRevision] = useState("");
   const [editingBuyerOrder, setEditingBuyerOrder] = useState(false);
+  const [originalFulfillment, setOriginalFulfillment] = useState("");
+  const [originalShippingAddress, setOriginalShippingAddress] = useState<ShippingAddress | null>(null);
   const [fulfillmentMethod, setFulfillmentMethod] = useState("DELIVERY");
+  const editingShipment = Boolean(editingId) && fulfillmentMethod === "SHIP";
+  const fulfillmentChanged = Boolean(editingId) && fulfillmentMethod !== originalFulfillment;
   const [purchaseOrder, setPurchaseOrder] = useState("");
   const [shipping, setShipping] = useState("0");
   const [notes, setNotes] = useState("");
@@ -122,6 +127,13 @@ export function AdminSalesWorkspace({ editOrderId = "" }: { editOrderId?: string
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
+    const shippingAddress = editingShipment ? {
+      line1: text(form.get("shippingLine1")),
+      line2: text(form.get("shippingLine2")),
+      city: text(form.get("shippingCity")),
+      region: "TN",
+      postalCode: text(form.get("shippingPostalCode")),
+    } : undefined;
     if (!customerId || lines.some((line) => line.kind === "catalog" ? !line.variantId : !line.description.trim())) {
       setMessage("Choose a customer and complete every invoice line.");
       return;
@@ -142,6 +154,9 @@ export function AdminSalesWorkspace({ editOrderId = "" }: { editOrderId?: string
           customerId,
           salesRepId: salesRepId || null,
           fulfillmentMethod,
+          ...(shippingAddress && (shippingAddress.line1 || shippingAddress.line2 || shippingAddress.city || shippingAddress.postalCode)
+            ? { shippingAddress }
+            : {}),
           purchaseOrder: form.get("purchaseOrder"),
           notes: form.get("notes"),
           customerInvoiceNotes: form.get("customerInvoiceNotes"),
@@ -192,6 +207,8 @@ export function AdminSalesWorkspace({ editOrderId = "" }: { editOrderId?: string
     setEditingOrderNumber("");
     setEditingRevision("");
     setEditingBuyerOrder(false);
+    setOriginalFulfillment("");
+    setOriginalShippingAddress(null);
     setCustomerId(text(data.customers[0]?.id));
     setSalesRepId("");
     setFulfillmentMethod("DELIVERY");
@@ -212,6 +229,8 @@ export function AdminSalesWorkspace({ editOrderId = "" }: { editOrderId?: string
     setEditingRevision(text(row.revision));
     const buyerOrder = row.order_source === "BUYER_CHECKOUT";
     setEditingBuyerOrder(buyerOrder);
+    setOriginalFulfillment(text(row.fulfillment_method));
+    setOriginalShippingAddress(row.shipping_address_json as ShippingAddress | null);
     setCustomerId(text(row.organization_id));
     setSalesRepId(text(row.sales_rep_user_id));
     setFulfillmentMethod(text(row.fulfillment_method) || "DELIVERY");
@@ -325,7 +344,10 @@ export function AdminSalesWorkspace({ editOrderId = "" }: { editOrderId?: string
             Customer
             <select
               value={customerId}
-              onChange={(event) => setCustomerId(event.target.value)}
+              onChange={(event) => {
+                setCustomerId(event.target.value);
+                setOriginalShippingAddress(null);
+              }}
               required
               disabled={editingBuyerOrder}
             >
@@ -364,12 +386,29 @@ export function AdminSalesWorkspace({ editOrderId = "" }: { editOrderId?: string
           )}
           <label>
             Fulfillment
-            <select name="fulfillmentMethod" value={fulfillmentMethod} disabled={editingBuyerOrder} onChange={(event) => setFulfillmentMethod(event.target.value)}>
+            <select name="fulfillmentMethod" value={fulfillmentMethod} onChange={(event) => {
+              setFulfillmentMethod(event.target.value);
+              if (editingId) setShipping("");
+            }}>
               <option value="DELIVERY">Delivery</option>
-              <option value="PICKUP">Pickup</option>
+              <option value="PICKUP" disabled={editingBuyerOrder && originalFulfillment !== "PICKUP"}>Pickup</option>
               <option value="SHIP">Ship</option>
             </select>
           </label>
+          {editingShipment && <Fragment key={customerId}>
+            <label>Shipping street address
+              <input name="shippingLine1" maxLength={100} required={editingBuyerOrder || fulfillmentChanged} defaultValue={originalShippingAddress?.line1} />
+            </label>
+            <label>Shipping address line 2 (optional)
+              <input name="shippingLine2" maxLength={100} defaultValue={originalShippingAddress?.line2} />
+            </label>
+            <label>Shipping city in Tennessee
+              <input name="shippingCity" maxLength={100} required={editingBuyerOrder || fulfillmentChanged} defaultValue={originalShippingAddress?.city} />
+            </label>
+            <label>Shipping ZIP code
+              <input name="shippingPostalCode" inputMode="numeric" autoComplete="shipping postal-code" pattern="[0-9]{5}(-[0-9]{4})?" required={editingBuyerOrder || fulfillmentChanged} defaultValue={originalShippingAddress?.postalCode} />
+            </label>
+          </Fragment>}
           <label>
             Customer PO number
             <input name="purchaseOrder" maxLength={120} value={purchaseOrder} onChange={(event) => setPurchaseOrder(event.target.value)} />
@@ -381,6 +420,7 @@ export function AdminSalesWorkspace({ editOrderId = "" }: { editOrderId?: string
               type="number"
               min="0"
               step="0.01"
+              required={fulfillmentChanged}
               value={shipping}
               onChange={(event) => setShipping(event.target.value)}
             />
