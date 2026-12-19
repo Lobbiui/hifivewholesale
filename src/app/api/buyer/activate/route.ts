@@ -26,6 +26,7 @@ export async function POST(request: Request) {
   }
 
   const database = await getDatabase();
+  const tokenHash = hashBuyerToken(parsed.data.token);
   const result = await database.query<InvitedBuyer>(
     `SELECT c.user_id
        FROM user_credentials c
@@ -38,21 +39,35 @@ export async function POST(request: Request) {
         AND u.system_role = 'BUYER'
         AND o.status = 'APPROVED'
       LIMIT 1`,
-    [hashBuyerToken(parsed.data.token)],
+    [tokenHash],
   );
   const invited = result.rows[0];
   if (!invited) return NextResponse.json({ ok: false, message: "This activation link is invalid or has expired." }, { status: 400 });
 
   const passwordHash = await hashPassword(parsed.data.password);
-  await database.transaction(async (transaction) => {
-    await transaction.query("UPDATE users SET status = 'ACTIVE', email_verified_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = $1", [invited.user_id]);
-    await transaction.query(
+  const activated = await database.transaction(async (transaction) => {
+    const buyer = await transaction.query(
+      "SELECT id FROM users WHERE id=$1 AND status='INVITED' AND system_role='BUYER' FOR UPDATE",
+      [invited.user_id],
+    );
+    if (!buyer.rows[0]) return false;
+    const consumed = await transaction.query(
       `UPDATE user_credentials SET password_hash = $2, password_updated_at = CURRENT_TIMESTAMP,
         reset_token_hash = NULL, reset_token_expires_at = NULL, failed_attempts = 0, locked_until = NULL
-        WHERE user_id = $1`,
-      [invited.user_id, passwordHash],
+        WHERE user_id=$1 AND reset_token_hash=$3 AND reset_token_expires_at>CURRENT_TIMESTAMP
+          AND EXISTS (SELECT 1 FROM organization_memberships m JOIN organizations o ON o.id=m.organization_id
+              WHERE m.user_id=$1 AND o.status='APPROVED')
+        RETURNING user_id`,
+      [invited.user_id, passwordHash, tokenHash],
     );
+    if (!consumed.rows[0]) return false;
+    await transaction.query(
+      "UPDATE users SET status='ACTIVE',email_verified_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=$1",
+      [invited.user_id],
+    );
+    return true;
   });
+  if (!activated) return NextResponse.json({ ok: false, message: "This activation link is invalid or has expired." }, { status: 400 });
   const response = NextResponse.json({ ok: true });
   await createBuyerSession(invited.user_id, request, response);
   return response;

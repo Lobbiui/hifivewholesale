@@ -10,6 +10,7 @@ import { publicSiteOrigin } from "@/lib/server/public-origin";
 import { sellingUnits, type SellingUnit } from "@/lib/selling-unit";
 import { invoiceFeeCents, invoiceFeeSchema, MAX_INVOICE_TOTAL_CENTS } from "@/lib/invoice-fee";
 import { unpaidEditableOrderSql, orderEditBlockersSql } from "@/lib/server/editable-order";
+import { shippingAddressSchema, type ShippingAddress } from "@/lib/order-shipping-address";
 import {
   cardFeeChargingEnabled,
   NET_15_DEPOSIT_BPS,
@@ -56,6 +57,7 @@ const updateSchema = z.object({
   id: z.string().min(1),
   expectedRevision: z.string().max(60).optional(),
   issueCustomerOrder: z.boolean().default(false),
+  shippingAddress: shippingAddressSchema.optional(),
   ...invoiceFields,
 });
 const voidSchema = z.object({ action: z.literal("void"), id: z.string().min(1) });
@@ -112,7 +114,7 @@ export async function GET() {
         ),
     database.query(
       `SELECT r.id,r.order_number,r.invoice_number,r.organization_id,r.sales_rep_user_id,r.fulfillment_method,
-              r.purchase_order_number,r.shipping_cents,r.invoice_notes,r.customer_invoice_notes,
+              r.purchase_order_number,r.shipping_cents,r.shipping_address_json,r.invoice_notes,r.customer_invoice_notes,
               r.invoice_status,r.invoice_issued_at,r.invoice_expires_at,r.payment_due_at,
               r.payment_terms,r.deposit_percent_bps,r.minimum_installment_percent_bps,
               r.card_fee_rate_bps,r.card_fee_paid_cents,r.amount_paid_cents,
@@ -316,14 +318,15 @@ export async function POST(request: Request) {
         invoice_fee_rate_bps: number;
         invoice_fee_cents: number;
         order_source: string;
-        buyer_user_id: string;
+        buyer_user_id: string | null;
         contact_email: string;
+        shipping_address_json: ShippingAddress | null;
         revision: string;
       }>(
         `SELECT order_number,invoice_number,organization_id,sales_rep_user_id,fulfillment_method,
                 purchase_order_number,shipping_cents,estimated_total_cents,invoice_notes,customer_invoice_notes,
                 payment_terms,card_fee_rate_bps,sales_tax_cents,
-                invoice_fee_name,invoice_fee_rate_bps,invoice_fee_cents,order_source,buyer_user_id,contact_email,
+                invoice_fee_name,invoice_fee_rate_bps,invoice_fee_cents,order_source,buyer_user_id,contact_email,shipping_address_json,
                 updated_at::text AS revision
            FROM order_requests r
           WHERE id=$1 AND ${unpaidEditableOrderSql}
@@ -336,8 +339,17 @@ export async function POST(request: Request) {
       const buyerOrder = prior.order_source === "BUYER_CHECKOUT";
       if ((buyerOrder || data.expectedRevision !== undefined) && prior.revision !== data.expectedRevision)
         return "stale" as const;
-      if (buyerOrder && (prior.organization_id !== data.customerId || prior.fulfillment_method !== data.fulfillmentMethod))
+      const sameCustomer = prior.organization_id === data.customerId;
+      const methodChanged = prior.fulfillment_method !== data.fulfillmentMethod;
+      if (buyerOrder && !sameCustomer)
         return "buyer-details" as const;
+      if (buyerOrder && methodChanged && data.fulfillmentMethod === "PICKUP")
+        return "pickup" as const;
+      const shippingAddress = data.fulfillmentMethod === "SHIP"
+        ? data.shippingAddress ?? (sameCustomer && !methodChanged ? prior.shipping_address_json : null)
+        : null;
+      if (data.fulfillmentMethod === "SHIP" && (methodChanged || buyerOrder) && !shippingAddress)
+        return "ship-address" as const;
       const customerInvoiceNotes = data.customerInvoiceNotes ?? prior.customer_invoice_notes ?? "";
       const editable = await transaction.query(
         `SELECT 1 FROM order_requests r WHERE r.id=$1 AND ${orderEditBlockersSql}`,
@@ -357,7 +369,8 @@ export async function POST(request: Request) {
       if (totalCents < 1 || totalCents > MAX_INVOICE_TOTAL_CENTS) return "invalid-total" as const;
       if (feeCents > 0 && cardFeeRateBps > 0) return "combined-fees" as const;
       const invoiceNumber = issue ? await issueInvoiceNumber(transaction) : prior.invoice_number;
-      const recipient = buyerOrder ? prior.contact_email : customer.rows[0].email;
+      const purchaserId = sameCustomer && prior.buyer_user_id ? prior.buyer_user_id : customer.rows[0].buyer_user_id;
+      const recipient = sameCustomer ? prior.contact_email : customer.rows[0].email;
       await transaction.query(
         `UPDATE order_requests SET
            organization_id=$2,buyer_user_id=$3,fulfillment_method=$4,contact_email=$5,
@@ -378,14 +391,25 @@ export async function POST(request: Request) {
            invoice_expires_at=CASE WHEN $22 THEN CURRENT_TIMESTAMP+INTERVAL '30 days' ELSE invoice_expires_at END,
            created_by_user_id=CASE WHEN $22 THEN $24 ELSE created_by_user_id END,
            payment_provider=CASE WHEN $22 THEN 'AUTHORIZE_NET' ELSE payment_provider END,
+           shipping_address_json=$25,
            updated_at=CURRENT_TIMESTAMP
          WHERE id=$1`,
-        [data.id, data.customerId, buyerOrder ? prior.buyer_user_id : customer.rows[0].buyer_user_id, data.fulfillmentMethod,
+        [data.id, data.customerId, purchaserId, data.fulfillmentMethod,
           recipient, data.purchaseOrder, subtotalCents, hdcpTaxCents,
           data.shippingCents,totalCents,salesRepId,data.notes,commissionRateBps,
           data.paymentTerms,depositPercentBps,minimumInstallmentPercentBps,cardFeeRateBps,
-          fee?.name ?? null,fee?.rateBps ?? 0,feeCents,customerInvoiceNotes,issue,invoiceNumber,staff.id],
+          fee?.name ?? null,fee?.rateBps ?? 0,feeCents,customerInvoiceNotes,issue,invoiceNumber,staff.id,shippingAddress],
       );
+      if (methodChanged) {
+        const method = { SHIP: "UPS", DELIVERY: "DIRECT_DELIVERY", PICKUP: "PICKUP" }[data.fulfillmentMethod];
+        await transaction.query(
+          `UPDATE order_fulfillments SET method=$2,status='PROCESSING',tracking_number=NULL,
+                  tracking_url=NULL,service_level=NULL,package_count=1,shipping_cost_cents=NULL,
+                  estimated_delivery_date=NULL,last_notified_status=NULL,updated_by=$3,updated_at=CURRENT_TIMESTAMP
+            WHERE order_request_id=$1 AND method<>$2`,
+          [data.id, method, staff.id],
+        );
+      }
       await replaceInvoiceItems(transaction, data.id, priced);
       await transaction.query(
         `INSERT INTO audit_events (id,actor_user_id,organization_id,action,aggregate_type,aggregate_id,before_json,after_json)
@@ -393,7 +417,7 @@ export async function POST(request: Request) {
         [randomUUID(), staff.id, data.customerId, data.id, prior,
           { orderNumber: prior.order_number, totalCents, salesRepId, fulfillmentMethod: data.fulfillmentMethod,
             itemCount: priced.length,paymentTerms:data.paymentTerms,cardFeeRateBps,invoiceFee:fee,invoiceFeeCents:feeCents,
-            customerInvoiceNotes, invoiceNumber },
+            customerInvoiceNotes, invoiceNumber, shippingAddress },
           issue ? "BUYER_ORDER_INVOICE_ISSUED" : buyerOrder ? "BUYER_ORDER_UPDATED" : "MANUAL_INVOICE_UPDATED"],
       );
       const displayNumber = invoiceNumber ?? prior.order_number;
@@ -412,7 +436,11 @@ export async function POST(request: Request) {
     if (updated === "stale")
       return NextResponse.json({ ok: false, message: "The order changed. Reload it before saving." }, { status: 409 });
     if (updated === "buyer-details")
-      return NextResponse.json({ ok: false, message: "The customer and fulfillment method must match the original order." }, { status: 422 });
+      return NextResponse.json({ ok: false, message: "Keep the original customer on a customer-submitted order." }, { status: 422 });
+    if (updated === "pickup")
+      return NextResponse.json({ ok: false, message: "Choose Delivery or Ship for this order." }, { status: 422 });
+    if (updated === "ship-address")
+      return NextResponse.json({ ok: false, message: "Enter a Tennessee shipping address before saving this order as Ship." }, { status: 422 });
     if (updated === "invalid-total") return invalidTotal();
     if (updated === "combined-fees") return combinedFees();
     return NextResponse.json({ ok: true, ...updated });
