@@ -8,12 +8,15 @@ import { issueInvoiceNumber } from "@/lib/server/invoice-number";
 import { publicSiteOrigin } from "@/lib/server/public-origin";
 import { canIssueDeliveryInvoice, type DeliveryInvoiceCandidate } from "@/lib/delivery-quote";
 import { invoiceFeeCents, invoiceFeeSchema, MAX_INVOICE_TOTAL_CENTS } from "@/lib/invoice-fee";
+import type { InvoiceLocation } from "@/lib/invoice-location";
+import { resolveInvoiceLocation } from "@/lib/server/invoice-location";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const input = z.object({
   orderId: z.string().min(1).max(200),
+  invoiceLocationId: z.string().min(1).max(160).optional(),
   shippingCents: z.number().int().min(0).max(10_000_000),
   notes: z.string().trim().max(4000).default(""),
   customerInvoiceNotes: z.string().trim().max(4000).default(""),
@@ -47,9 +50,11 @@ export async function POST(request: Request) {
   const issued = await database.transaction(async (transaction) => {
     const candidate = await transaction.query<DeliveryInvoiceCandidate & {
       subtotal_cents: number; hdcp_tax_cents: number; sales_tax_cents: number;
+      organization_id: string; invoice_location_json: InvoiceLocation | null;
     }>(
       `SELECT fulfillment_method AS "fulfillmentMethod", order_source AS "orderSource",
-              payment_status AS "paymentStatus", state, subtotal_cents, hdcp_tax_cents, sales_tax_cents
+              payment_status AS "paymentStatus", state, subtotal_cents, hdcp_tax_cents, sales_tax_cents,
+              organization_id, invoice_location_json
          FROM order_requests
         WHERE id=$1
         FOR UPDATE`,
@@ -57,6 +62,9 @@ export async function POST(request: Request) {
     );
     const order = candidate.rows[0];
     if (!order || !canIssueDeliveryInvoice(order)) return null;
+    const store = await resolveInvoiceLocation(transaction, order.organization_id,
+      parsed.data.invoiceLocationId, order.invoice_location_json);
+    if (store.error) return { locationError: store.error };
     const { shippingCents, invoiceFee = null } = parsed.data;
     const baseCents = order.subtotal_cents + order.hdcp_tax_cents + order.sales_tax_cents + shippingCents;
     const feeCents = invoiceFeeCents(baseCents, invoiceFee);
@@ -74,11 +82,11 @@ export async function POST(request: Request) {
               invoice_status='ISSUED',invoice_issued_at=CURRENT_TIMESTAMP,
               invoice_expires_at=CURRENT_TIMESTAMP+INTERVAL '30 days',
               invoice_notes=NULLIF($4,''),customer_invoice_notes=NULLIF($10,''),
-              invoice_number=$5,updated_at=CURRENT_TIMESTAMP
+              invoice_number=$5,invoice_location_json=$11,updated_at=CURRENT_TIMESTAMP
         WHERE id=$1
       RETURNING id,order_number,invoice_number,contact_email,organization_id,estimated_total_cents`,
       [parsed.data.orderId, admin.id, shippingCents, parsed.data.notes, invoiceNumber,
-        totalCents, invoiceFee?.name ?? null, invoiceFee?.rateBps ?? 0, feeCents, parsed.data.customerInvoiceNotes],
+        totalCents, invoiceFee?.name ?? null, invoiceFee?.rateBps ?? 0, feeCents, parsed.data.customerInvoiceNotes, store.location ?? null],
     );
     const invoice = updated.rows[0];
     if (!invoice) return null;
@@ -92,6 +100,7 @@ export async function POST(request: Request) {
         shippingCents,
         invoiceFee,
         invoiceFeeCents: feeCents,
+        invoiceLocation: store.location,
         totalCents: invoice.estimated_total_cents,
       }],
     );
@@ -116,6 +125,8 @@ export async function POST(request: Request) {
   }
   if (issued === "invalid-total")
     return NextResponse.json({ ok: false, message: "The invoice total is above the supported amount." }, { status: 422 });
+  if ("locationError" in issued)
+    return NextResponse.json({ ok: false, message: issued.locationError }, { status: 422 });
   return NextResponse.json(
     {
       ok: true,

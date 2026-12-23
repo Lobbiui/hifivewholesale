@@ -19,6 +19,8 @@ import { useCart } from "@/components/cart-provider";
 import { sellingUnitLabel } from "@/lib/selling-unit";
 import { useLanguage } from "@/components/language-provider";
 import type { BuyerFulfillmentMethod } from "@/lib/pickup-policy";
+import { InvoiceLocationSelect } from "@/components/invoice-location-select";
+import { selectedInvoiceLocationId, type InvoiceLocation } from "@/lib/invoice-location";
 
 type BuyerIdentity = {
   applicationId: string | null;
@@ -67,6 +69,8 @@ export default function CheckoutPage() {
   const { copy } = useLanguage();
   const [method, setMethod] = useState<BuyerFulfillmentMethod>("delivery");
   const [buyer, setBuyer] = useState<BuyerIdentity | null>(null);
+  const [invoiceLocations, setInvoiceLocations] = useState<InvoiceLocation[]>([]);
+  const [storeLocationId, setStoreLocationId] = useState("");
   const [email, setEmail] = useState("");
   const [purchaseOrder, setPurchaseOrder] = useState("");
   const [message, setMessage] = useState("");
@@ -78,13 +82,16 @@ export default function CheckoutPage() {
   const orderAttempt = useRef<{ details: string; key: string } | null>(null);
   const quoteRequired = method !== "pickup";
   const chargeLabel = method === "ship" ? "Shipping" : "Delivery";
+  const invoiceLocationId = selectedInvoiceLocationId(invoiceLocations, storeLocationId);
+  const needsStoreLocation = invoiceLocations.length > 1 && !invoiceLocationId;
 
   useEffect(() => {
     let active = true;
-    void fetch("/api/buyer/auth/session", { cache: "no-store" }).then(
+    void fetch("/api/buyer/auth/session?include=invoice-locations", { cache: "no-store" }).then(
       async (response) => {
         if (!active || !response.ok) return;
-        const result = (await response.json()) as { buyer: BuyerIdentity };
+        const result = (await response.json()) as { buyer: BuyerIdentity; invoiceLocations: InvoiceLocation[] };
+        setInvoiceLocations(result.invoiceLocations ?? []);
         setBuyer(result.buyer);
         setEmail(result.buyer.email);
       },
@@ -124,6 +131,7 @@ export default function CheckoutPage() {
     event.preventDefault();
     const approvedBuyer = buyer;
     if (!approvedBuyer) return setMessage(copy.checkout.approvedOnly);
+    if (needsStoreLocation) return setMessage("Choose the store location for this invoice.");
     if (!items.length)
       return setMessage("Add at least one product before submitting your order.");
     const form = new FormData(event.currentTarget);
@@ -132,6 +140,7 @@ export default function CheckoutPage() {
       method,
       contactEmail: String(form.get("email") || approvedBuyer.email),
       purchaseOrder: String(form.get("purchaseOrder") || ""),
+      invoiceLocationId: invoiceLocationId || undefined,
       expectedTotalCents: pricingPending ? null : Math.round(total * 100),
       shippingAddress: method === "ship" ? {
         line1: String(form.get("shippingLine1") ?? ""),
@@ -174,6 +183,7 @@ export default function CheckoutPage() {
   const processHostedPayment = useCallback(
     async (opaqueData: { dataDescriptor: string; dataValue: string }) => {
       const approvedBuyer = buyer;
+      if (needsStoreLocation) return setMessage("Choose the store location for this invoice.");
       if (method !== "pickup" || !approvedBuyer || !items.length || pricingPending || !email) {
         setMessage("Complete the checkout details before opening payment.");
         return;
@@ -194,6 +204,7 @@ export default function CheckoutPage() {
             method,
             contactEmail: email,
             purchaseOrder,
+            invoiceLocationId: invoiceLocationId || undefined,
             idempotencyKey: paymentAttemptKey.current,
             opaqueData,
             expectedTotalCents: Math.round(total * 100),
@@ -225,7 +236,7 @@ export default function CheckoutPage() {
       } finally {
         setSubmitting(false);
       }
-    }, [buyer, clear, email, items, method, pricingPending, purchaseOrder, refresh, total],
+    }, [buyer, clear, email, invoiceLocationId, items, method, needsStoreLocation, pricingPending, purchaseOrder, refresh, total],
   );
 
   useEffect(() => {
@@ -447,6 +458,7 @@ export default function CheckoutPage() {
               <strong>{buyer?.company || "Verifying account…"}</strong>
             </div>
           </div>
+          <InvoiceLocationSelect locations={invoiceLocations} value={invoiceLocationId} onChange={setStoreLocationId} disabled={submitting} />
           <fieldset className="checkout-ship-address" hidden={method !== "ship"} disabled={method !== "ship"}>
             <legend>Shipping address</legend>
             <label>
@@ -532,7 +544,7 @@ export default function CheckoutPage() {
             <button
               type="button"
               className="button primary full AcceptUI"
-              disabled={!buyer || !items.length || !email || submitting}
+              disabled={!buyer || !items.length || !email || needsStoreLocation || submitting}
               data-apiLoginID={paymentConfig.apiLoginId}
               data-clientKey={paymentConfig.publicClientKey}
               data-billingAddressOptions={JSON.stringify({

@@ -8,6 +8,7 @@ import { getStorefrontProductsByIds } from "@/lib/server/catalog";
 import { priceRequestedCatalogItems, stockIssue } from "@/lib/server/order-pricing";
 import { buyerFulfillmentMethods, pickupAuthorizationError } from "@/lib/pickup-policy";
 import { shippingAddressSchema } from "@/lib/order-shipping-address";
+import { resolveInvoiceLocation } from "@/lib/server/invoice-location";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -28,6 +29,7 @@ const submitSchema = z
       .max(100),
     method: z.enum(buyerFulfillmentMethods),
     shippingAddress: z.unknown().optional(),
+    invoiceLocationId: z.string().min(1).max(160).optional(),
     contactEmail: z.string().trim().toLowerCase().email().max(254),
     purchaseOrder: z.string().trim().max(120),
     idempotencyKey: z.string().uuid(),
@@ -174,6 +176,8 @@ export async function POST(request: Request) {
     );
 
   const saved = await database.transaction(async (transaction) => {
+    const store = await resolveInvoiceLocation(transaction, buyer.organizationId, parsed.data.invoiceLocationId);
+    if (store.error) return { locationError: store.error };
     const id = `request_${randomUUID()}`;
     const orderNumber = `HF-${randomBytes(5).toString("hex").toUpperCase()}`;
     const pricingPending = pricing.pricingPending;
@@ -182,8 +186,8 @@ export async function POST(request: Request) {
       `INSERT INTO order_requests (
          id, order_number, organization_id, buyer_user_id, fulfillment_method, contact_email,
          purchase_order_number, subtotal_cents, hdcp_tax_cents,
-         estimated_total_cents, pricing_pending, idempotency_key, shipping_address_json
-       ) VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8, $9, $10, $11, $12, $13)
+         estimated_total_cents, pricing_pending, idempotency_key, shipping_address_json, invoice_location_json
+       ) VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8, $9, $10, $11, $12, $13, $14)
        ON CONFLICT (idempotency_key) DO NOTHING
        RETURNING id, order_number, state, fulfillment_method, estimated_total_cents, pricing_pending, submitted_at`,
       [
@@ -200,6 +204,7 @@ export async function POST(request: Request) {
         pricingPending,
         parsed.data.idempotencyKey,
         shippingAddress?.data ?? null,
+        store.location ?? null,
       ],
     );
     if (!inserted.rows[0]) {
@@ -252,6 +257,8 @@ export async function POST(request: Request) {
       { ok: false, message: "This order could not be saved. Reload checkout and try again." },
       { status: 409 },
     );
+  if ("locationError" in saved)
+    return NextResponse.json({ ok: false, message: saved.locationError }, { status: 422 });
   return NextResponse.json(
     { ok: true, order: serializeOrder(saved) },
     { status: 201 },

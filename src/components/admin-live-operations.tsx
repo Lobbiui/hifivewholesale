@@ -9,6 +9,8 @@ import { InvoiceFeeFields, type InvoiceFeeFieldsValue } from "@/components/invoi
 import { RecordOfflinePayment } from "@/components/record-offline-payment";
 import { ApplyAccountCredit } from "@/components/admin-account-credit";
 import { offlinePaymentLabels } from "@/lib/offline-payment";
+import { InvoiceLocationSelect } from "@/components/invoice-location-select";
+import { invoiceLocationAddress, invoiceLocationOptions, selectedInvoiceLocationId, type InvoiceLocation } from "@/lib/invoice-location";
 type Row=Record<string,unknown>;type Data={orders:Row[];customers:Row[];brands:Row[];loyalty:Row|null;promotions:Row[];blogs:Row[];distributors:Row[];tiers:Row[];markets:Row[];emails:Row[];contacts:Row[]};
 const empty:Data={orders:[],customers:[],brands:[],loyalty:null,promotions:[],blogs:[],distributors:[],tiers:[],markets:[],emails:[],contacts:[]};
 function useOperations(){const [data,setData]=useState<Data>(empty),[message,setMessage]=useState("Loading…");const load=useCallback(async()=>{const response=await fetch("/api/admin/operations",{cache:"no-store"});const result=await response.json() as Data;if(!response.ok)throw new Error();setData(result);setMessage("")},[]);useEffect(()=>{const initial=window.setTimeout(()=>void load().catch(()=>setMessage("Operational records could not be loaded.")),0);return()=>window.clearTimeout(initial)},[load]);const mutate=async(payload:Row)=>{const response=await fetch("/api/admin/operations",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});if(!response.ok){setMessage("The change could not be saved.");return false}setMessage("Saved.");await load();return true};return{data,message,mutate,load}}
@@ -20,16 +22,17 @@ const paymentLabels: Record<string, string> = { ...offlinePaymentLabels, ACCOUNT
 export function LiveOrders({editOrder}:{editOrder:(id:string)=>void}){
   const {data,message,mutate,load}=useOperations();
   const [expanded,setExpanded]=useState("");
+  const locationsByCustomer = new Map(data.customers.map((customer) => [customer.id, customer.invoice_locations as InvoiceLocation[]]));
   const note=(row:Row)=>{const value=window.prompt("Internal order note",text(row.latest_note));if(value?.trim())void mutate({action:"order_note",id:row.id,note:value.trim()})};
   return <>
     <Head eyebrow="Orders & fulfillment" title="EVERY ORDER. ONE FLOW." copy="Manage order review, UPS shipments, direct delivery, pickup, buyer notifications, and proof of delivery."/>
     {message&&<div className="gate-message">{message}</div>}
     <div className="gate-message invoice-retention-notice"><b>30-day internal invoice retention</b><span>Internal customer invoices are deleted after 30 days. Download invoices before their expiration date for bookkeeping. Order, payment, refund, and audit history remains available in reporting.</span></div>
-    <div className="admin-table-wrap fulfillment-table"><table><thead><tr><th>Order / invoice</th><th>Customer</th><th>Quantity</th><th>Total</th><th>Payment</th><th>Order status</th><th>Shipment</th><th>Manage</th></tr></thead><tbody>{data.orders.map(row=><FragmentOrder key={text(row.id)} row={row} open={expanded===text(row.id)} toggle={()=>setExpanded(current=>current===text(row.id)?"":text(row.id))} mutate={mutate} note={note} reload={load} editOrder={()=>editOrder(text(row.id))}/>)}</tbody></table></div>
+    <div className="admin-table-wrap fulfillment-table"><table><thead><tr><th>Order / invoice</th><th>Customer</th><th>Quantity</th><th>Total</th><th>Payment</th><th>Order status</th><th>Shipment</th><th>Manage</th></tr></thead><tbody>{data.orders.map(row=><FragmentOrder key={text(row.id)} row={row} locations={locationsByCustomer.get(row.organization_id) ?? []} open={expanded===text(row.id)} toggle={()=>setExpanded(current=>current===text(row.id)?"":text(row.id))} mutate={mutate} note={note} reload={load} editOrder={()=>editOrder(text(row.id))}/>)}</tbody></table></div>
   </>
 }
 
-function FragmentOrder({row,open,toggle,mutate,note,reload,editOrder}:{row:Row;open:boolean;toggle:()=>void;mutate:(payload:Row)=>Promise<boolean>;note:(row:Row)=>void;reload:()=>Promise<void>;editOrder:()=>void}){
+function FragmentOrder({row,locations,open,toggle,mutate,note,reload,editOrder}:{row:Row;locations:InvoiceLocation[];open:boolean;toggle:()=>void;mutate:(payload:Row)=>Promise<boolean>;note:(row:Row)=>void;reload:()=>Promise<void>;editOrder:()=>void}){
   const payments = Array.isArray(row.payment_transactions) ? row.payment_transactions as Row[] : [];
   const offlinePayment = payments.find(approvedOfflinePayment);
   return <>
@@ -45,7 +48,7 @@ function FragmentOrder({row,open,toggle,mutate,note,reload,editOrder}:{row:Row;o
       <td><b>{text(row.shipping_status).replaceAll("_"," ")||"Not scheduled"}</b><small>{text(row.shipping_method).replaceAll("_"," ")||text(row.fulfillment_method)}</small></td>
       <td>{row.can_edit?<button className="admin-button" type="button" onClick={editOrder}>Edit order</button>:null}<button className="admin-button fulfillment-manage" onClick={toggle} aria-expanded={open}>Fulfillment <ChevronDown className={open?"rotate":""}/></button>{row.invoice_available?<a className="link-button invoice-download-link" href={`/api/admin/invoices/${encodeURIComponent(text(row.id))}`} download><Download/>Invoice PDF</a>:<small>Invoice expired</small>}<button className="link-button" onClick={()=>note(row)}>{text(row.latest_note)||"Add note"}</button></td>
     </tr>
-    {open?<tr className="fulfillment-editor-row"><td colSpan={8}><PaymentManager row={row} reload={reload}/><DeliveryInvoiceIssuer row={row} reload={reload}/><FulfillmentEditor row={row} reload={reload}/></td></tr>:null}
+    {open?<tr className="fulfillment-editor-row"><td colSpan={8}><PaymentManager row={row} reload={reload}/><DeliveryInvoiceIssuer row={row} locations={locations} reload={reload}/><FulfillmentEditor row={row} reload={reload}/></td></tr>:null}
   </>
 }
 
@@ -144,10 +147,14 @@ function PaymentManager({ row, reload }: { row: Row; reload: () => Promise<void>
     </div>}
   </section>;
 }
-function DeliveryInvoiceIssuer({row,reload}:{row:Row;reload:()=>Promise<void>}){
+function DeliveryInvoiceIssuer({row,locations,reload}:{row:Row;locations:InvoiceLocation[];reload:()=>Promise<void>}){
   const [notice,setNotice]=useState("");
   const [busy,setBusy]=useState(false);
   const [invoiceFee,setInvoiceFee]=useState<InvoiceFeeFieldsValue | null>(null);
+  const [storeLocationId,setStoreLocationId]=useState("");
+  const savedLocation = row.invoice_location_json as InvoiceLocation | null;
+  const invoiceLocations = invoiceLocationOptions(locations, savedLocation);
+  const invoiceLocationId = selectedInvoiceLocationId(invoiceLocations, storeLocationId || savedLocation?.id || "");
   const fulfillmentMethod = text(row.fulfillment_method);
   if (!requiresFulfillmentQuote(fulfillmentMethod)) return null;
   const shipping = fulfillmentMethod === "SHIP";
@@ -179,6 +186,7 @@ function DeliveryInvoiceIssuer({row,reload}:{row:Row;reload:()=>Promise<void>}){
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           orderId: row.id, shippingCents, notes: form.get("invoiceNotes"),
+          invoiceLocationId: invoiceLocationId || undefined,
           customerInvoiceNotes: form.get("customerInvoiceNotes"),
           invoiceFee: invoiceFee && { name: invoiceFee.name, rateBps: Math.round(Number(invoiceFee.ratePercent) * 100) },
         }),
@@ -202,12 +210,14 @@ function DeliveryInvoiceIssuer({row,reload}:{row:Row;reload:()=>Promise<void>}){
       <span className="eyebrow">{shipping ? "Shipping quote & payment" : "Delivery quote & payment"}</span>
       <h3>{issued ? "Final invoice issued" : eligible ? `Confirm ${chargeLabel} cost` : "Shipping request"}</h3>
       {issued && <p>Invoice total is {money(row.estimated_total_cents)}, including {money(row.shipping_cents)} for {chargeLabel}.</p>}
+      {issued && savedLocation && <p><strong>Bill to</strong><br />{savedLocation.name}<br />{invoiceLocationAddress(savedLocation).join(", ")}</p>}
       {shipping && address && (
         <p><strong>Ship to</strong>{shippingAddressLines(address).map((line, index) => <span key={index}><br />{line}</span>)}</p>
       )}
     </div>
     {notice && <div className="gate-message" role="status">{notice}</div>}
     {eligible && <form className="delivery-invoice-form" onSubmit={submit}>
+      <InvoiceLocationSelect locations={invoiceLocations} value={invoiceLocationId} onChange={setStoreLocationId} disabled={busy} />
       <label>Customer {chargeLabel} charge ($)<input name="fulfillmentCharge" type="number" min="0" max="100000" step="0.01" required placeholder="0.00" /></label>
       <label>Notes to customer<textarea name="customerInvoiceNotes" maxLength={4000} placeholder="Appears on the invoice PDF" /></label>
       <label className="full-field">Internal invoice notes<textarea name="invoiceNotes" maxLength={4000} /></label>

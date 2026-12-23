@@ -9,6 +9,7 @@ import { getDatabase, type Database } from "@/lib/server/database";
 import { issueInvoiceNumber } from "@/lib/server/invoice-number";
 import { priceRequestedCatalogItems, stockIssue } from "@/lib/server/order-pricing";
 import { buyerFulfillmentMethods, pickupAuthorizationError } from "@/lib/pickup-policy";
+import { resolveInvoiceLocation } from "@/lib/server/invoice-location";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -30,6 +31,7 @@ const paymentSchema = z
     method: z.enum(buyerFulfillmentMethods),
     contactEmail: z.string().trim().toLowerCase().email().max(254),
     purchaseOrder: z.string().trim().max(120),
+    invoiceLocationId: z.string().min(1).max(160).optional(),
     idempotencyKey: z.string().uuid(),
     expectedTotalCents: z.number().int().min(1).optional(),
     opaqueData: z
@@ -203,14 +205,16 @@ export async function POST(request: Request) {
   const orderNumber = `HF-${randomBytes(5).toString("hex").toUpperCase()}`;
   const attemptId = `payment_${randomUUID()}`;
   let issuedInvoiceNumber: string | null = null;
-  await database.transaction(async (transaction) => {
+  const locationError = await database.transaction(async (transaction) => {
+    const store = await resolveInvoiceLocation(transaction, buyer.organizationId, parsed.data.invoiceLocationId);
+    if (store.error) return store.error;
     await transaction.query(
       `INSERT INTO order_requests (
          id,order_number,organization_id,buyer_user_id,state,fulfillment_method,
          contact_email,purchase_order_number,subtotal_cents,hdcp_tax_cents,
          estimated_total_cents,pricing_pending,
-         idempotency_key,payment_status,payment_provider
-       ) VALUES ($1,$2,$3,$4,'READY_FOR_CHECKOUT',$5,$6,NULLIF($7,''),$8,$9,$10,FALSE,$11,'PENDING','AUTHORIZE_NET')`,
+         idempotency_key,payment_status,payment_provider,invoice_location_json
+       ) VALUES ($1,$2,$3,$4,'READY_FOR_CHECKOUT',$5,$6,NULLIF($7,''),$8,$9,$10,FALSE,$11,'PENDING','AUTHORIZE_NET',$12)`,
       [
         orderId,
         orderNumber,
@@ -223,6 +227,7 @@ export async function POST(request: Request) {
         pricing.hdcpTaxCents ?? 0,
         totalCents,
         parsed.data.idempotencyKey,
+        store.location ?? null,
       ],
     );
     for (const item of requested) {
@@ -262,6 +267,8 @@ export async function POST(request: Request) {
       ],
     );
   });
+  if (locationError)
+    return NextResponse.json({ ok: false, message: locationError }, { status: 422 });
 
   let result: AuthorizeNetResult;
   try {
