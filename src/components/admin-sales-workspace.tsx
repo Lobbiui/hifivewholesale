@@ -9,6 +9,9 @@ import { RecordOfflinePayment } from "@/components/record-offline-payment";
 import { ApplyAccountCredit } from "@/components/admin-account-credit";
 import type { ShippingAddress } from "@/lib/order-shipping-address";
 
+import { InvoiceLocationSelect } from "@/components/invoice-location-select";
+import { invoiceLocationOptions, selectedInvoiceLocationId, type InvoiceLocation } from "@/lib/invoice-location";
+
 type Row = Record<string, unknown>;
 type CatalogLine = {
   kind: "catalog";
@@ -64,6 +67,8 @@ export function AdminSalesWorkspace({ editOrderId = "" }: { editOrderId?: string
   });
   const [message, setMessage] = useState("Loading sales workspace…");
   const [customerId, setCustomerId] = useState("");
+  const [storeLocationId, setStoreLocationId] = useState("");
+  const [savedStoreLocation, setSavedStoreLocation] = useState<InvoiceLocation | null>(null);
   const [salesRepId, setSalesRepId] = useState("");
   const [editingId, setEditingId] = useState("");
   const [editingOrderNumber, setEditingOrderNumber] = useState("");
@@ -72,7 +77,7 @@ export function AdminSalesWorkspace({ editOrderId = "" }: { editOrderId?: string
   const [originalFulfillment, setOriginalFulfillment] = useState("");
   const [originalShippingAddress, setOriginalShippingAddress] = useState<ShippingAddress | null>(null);
   const [fulfillmentMethod, setFulfillmentMethod] = useState("DELIVERY");
-  const editingShipment = Boolean(editingId) && fulfillmentMethod === "SHIP";
+  const hasShippingAddress = fulfillmentMethod === "SHIP";
   const fulfillmentChanged = Boolean(editingId) && fulfillmentMethod !== originalFulfillment;
   const [purchaseOrder, setPurchaseOrder] = useState("");
   const [shipping, setShipping] = useState("0");
@@ -100,6 +105,10 @@ export function AdminSalesWorkspace({ editOrderId = "" }: { editOrderId?: string
   const canCustomPrice =
     data.role !== "SALES_REP" || Boolean(data.profile.custom_pricing_enabled);
   const isInvoiceAdmin = data.role === "ADMIN" || data.role === "SUPER_ADMIN";
+  const customerLocations = (data.customers.find((customer) => customer.id === customerId)
+    ?.invoice_locations as InvoiceLocation[] | undefined) ?? [];
+  const invoiceLocations = invoiceLocationOptions(customerLocations, savedStoreLocation);
+  const invoiceLocationId = selectedInvoiceLocationId(invoiceLocations, storeLocationId);
   const replaceLine = (line: Line) => setLines((current) =>
     current.map((item) => item.key === line.key ? line : item),
   );
@@ -127,7 +136,7 @@ export function AdminSalesWorkspace({ editOrderId = "" }: { editOrderId?: string
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const shippingAddress = editingShipment ? {
+    const shippingAddress = hasShippingAddress ? {
       line1: text(form.get("shippingLine1")),
       line2: text(form.get("shippingLine2")),
       city: text(form.get("shippingCity")),
@@ -152,6 +161,7 @@ export function AdminSalesWorkspace({ editOrderId = "" }: { editOrderId?: string
           action: editingId ? "update" : "create",
           ...(editingId ? { id: editingId, expectedRevision: editingRevision || undefined, issueCustomerOrder } : {}),
           customerId,
+          invoiceLocationId: invoiceLocationId || undefined,
           salesRepId: salesRepId || null,
           fulfillmentMethod,
           ...(shippingAddress && (shippingAddress.line1 || shippingAddress.line2 || shippingAddress.city || shippingAddress.postalCode)
@@ -210,6 +220,8 @@ export function AdminSalesWorkspace({ editOrderId = "" }: { editOrderId?: string
     setOriginalFulfillment("");
     setOriginalShippingAddress(null);
     setCustomerId(text(data.customers[0]?.id));
+    setStoreLocationId("");
+    setSavedStoreLocation(null);
     setSalesRepId("");
     setFulfillmentMethod("DELIVERY");
     setPurchaseOrder("");
@@ -232,6 +244,9 @@ export function AdminSalesWorkspace({ editOrderId = "" }: { editOrderId?: string
     setOriginalFulfillment(text(row.fulfillment_method));
     setOriginalShippingAddress(row.shipping_address_json as ShippingAddress | null);
     setCustomerId(text(row.organization_id));
+    const invoiceLocation = row.invoice_location_json as InvoiceLocation | null;
+    setSavedStoreLocation(invoiceLocation ?? null);
+    setStoreLocationId(invoiceLocation?.id ?? "");
     setSalesRepId(text(row.sales_rep_user_id));
     setFulfillmentMethod(text(row.fulfillment_method) || "DELIVERY");
     setPurchaseOrder(text(row.purchase_order_number));
@@ -346,6 +361,8 @@ export function AdminSalesWorkspace({ editOrderId = "" }: { editOrderId?: string
               value={customerId}
               onChange={(event) => {
                 setCustomerId(event.target.value);
+                setStoreLocationId("");
+                setSavedStoreLocation(null);
                 setOriginalShippingAddress(null);
               }}
               required
@@ -359,6 +376,7 @@ export function AdminSalesWorkspace({ editOrderId = "" }: { editOrderId?: string
               ))}
             </select>
           </label>
+          <InvoiceLocationSelect locations={invoiceLocations} value={invoiceLocationId} onChange={setStoreLocationId} disabled={saving} />
           {data.role !== "SALES_REP" ? (
             <label>
               Commissioned sales rep
@@ -395,8 +413,8 @@ export function AdminSalesWorkspace({ editOrderId = "" }: { editOrderId?: string
               <option value="SHIP">Ship</option>
             </select>
           </label>
-          {editingShipment && <Fragment key={customerId}>
-            <label>Shipping street address
+          {hasShippingAddress && <Fragment key={customerId}>
+            <label>Shipping street address{!editingBuyerOrder && !fulfillmentChanged ? " (optional)" : ""}
               <input name="shippingLine1" maxLength={100} required={editingBuyerOrder || fulfillmentChanged} defaultValue={originalShippingAddress?.line1} />
             </label>
             <label>Shipping address line 2 (optional)

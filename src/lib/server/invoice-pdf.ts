@@ -17,6 +17,7 @@ export type InvoicePdfData = {
   expiresAt: Date;
   dueAt: Date;
   companyName: string;
+  storeName?: string;
   contactName: string;
   contactEmail: string;
   purchaseOrderNumber: string | null;
@@ -185,12 +186,21 @@ export async function generateInvoicePdf(invoice: InvoicePdfData) {
   };
 
   commands.push(textCommand("BILL TO", 42, 670, 8, true, "0.45 0.22 0.70"));
-  commands.push(textCommand(invoice.companyName, 42, 650, 13, true));
-  commands.push(textCommand(invoice.contactName || invoice.contactEmail, 42, 634, 9));
-  commands.push(textCommand(invoice.contactEmail, 42, 620, 9));
-  invoice.address.slice(0, 3).forEach((line, index) => {
-    commands.push(textCommand(line, 42, 604 - index * 14, 9));
-  });
+  let addressY = 650;
+  for (const line of wrap(invoice.storeName || invoice.companyName, 36)) {
+    commands.push(textCommand(line, 42, addressY, 13, true));
+    addressY -= 16;
+  }
+  const billingLines = [
+    invoice.storeName !== invoice.companyName && invoice.storeName ? invoice.companyName : "",
+    invoice.contactName,
+    invoice.contactEmail,
+    ...invoice.address,
+  ].filter(Boolean).flatMap((line) => wrap(line, 53));
+  for (const line of billingLines) {
+    commands.push(textCommand(line, 42, addressY, 9));
+    addressY -= 14;
+  }
 
   const details = [
     ["Invoice date", date(invoice.submittedAt)],
@@ -207,14 +217,15 @@ export async function generateInvoicePdf(invoice: InvoicePdfData) {
     commands.push(textCommand(value, 478, y, 9, true));
   });
 
-  let tableTop = 498;
+  let tableTop = Math.min(498, addressY - 10);
   if (invoice.shippingAddress?.length) {
-    commands.push(textCommand("SHIP TO", 42, 558, 8, true, "0.45 0.22 0.70"));
+    const shippingY = Math.min(558, addressY - 8);
+    commands.push(textCommand("SHIP TO", 42, shippingY, 8, true, "0.45 0.22 0.70"));
     const lines = invoice.shippingAddress.flatMap((line) => wrap(line, 36));
     lines.forEach((line, index) => {
-      commands.push(textCommand(line, 42, 545 - index * 11, 9));
+      commands.push(textCommand(line, 42, shippingY - 13 - index * 11, 9));
     });
-    tableTop = Math.min(tableTop, 534 - lines.length * 11);
+    tableTop = Math.min(tableTop, shippingY - 24 - lines.length * 11);
   }
   let y = tableHeader(commands, tableTop);
   for (const item of invoice.items) {

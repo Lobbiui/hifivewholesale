@@ -4,6 +4,7 @@ import { z } from "zod";
 import { getAdminIdentity, hasValidRequestOrigin } from "@/lib/server/admin-auth";
 import { getDatabase } from "@/lib/server/database";
 import { unpaidEditableOrderSql, orderEditBlockersSql } from "@/lib/server/editable-order";
+import { organizationInvoiceLocationsSql } from "@/lib/server/invoice-location";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -28,7 +29,7 @@ export async function GET() {
   const database = await getDatabase();
   const [orders, customers, brands, loyalty, promotions, blogs, distributors, tiers, markets, emails, contacts] = await Promise.all([
     database.query(`SELECT r.id, r.organization_id,r.order_number, r.invoice_number, r.state, r.fulfillment_method, r.contact_email,
-      r.purchase_order_number, r.shipping_address_json, r.subtotal_cents, r.hdcp_tax_cents,
+      r.purchase_order_number, r.shipping_address_json, r.invoice_location_json, r.subtotal_cents, r.hdcp_tax_cents,
       r.sales_tax_cents, r.shipping_cents, r.estimated_total_cents,
       r.invoice_fee_name,r.invoice_fee_cents,
       r.pricing_pending, r.submitted_at,r.order_source,r.invoice_status,r.invoice_issued_at,
@@ -61,6 +62,7 @@ export async function GET() {
       ORDER BY r.submitted_at DESC LIMIT 200`),
     database.query(`SELECT o.id, o.display_name, o.status, o.resale_id, o.resale_document_status, o.primary_territory,
       owner.email, owner.display_name AS contact, owner.status AS user_status,owner.login_retired_at,
+      ${organizationInvoiceLocationsSql} AS invoice_locations,
       COUNT(DISTINCT r.id)::int AS orders, COALESCE(l.points_balance,0)::int AS points, COALESCE(l.tier,'MEMBER') AS tier
       FROM organizations o
       LEFT JOIN LATERAL (

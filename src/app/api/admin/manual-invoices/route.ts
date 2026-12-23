@@ -11,6 +11,8 @@ import { sellingUnits, type SellingUnit } from "@/lib/selling-unit";
 import { invoiceFeeCents, invoiceFeeSchema, MAX_INVOICE_TOTAL_CENTS } from "@/lib/invoice-fee";
 import { unpaidEditableOrderSql, orderEditBlockersSql } from "@/lib/server/editable-order";
 import { shippingAddressSchema, type ShippingAddress } from "@/lib/order-shipping-address";
+import type { InvoiceLocation } from "@/lib/invoice-location";
+import { organizationInvoiceLocationsSql, resolveInvoiceLocation } from "@/lib/server/invoice-location";
 import {
   cardFeeChargingEnabled,
   NET_15_DEPOSIT_BPS,
@@ -40,6 +42,8 @@ const customItem = z.object({
 
 const invoiceFields = {
   customerId: z.string().min(1),
+  invoiceLocationId: z.string().min(1).max(160).optional(),
+  shippingAddress: shippingAddressSchema.optional(),
   salesRepId: z.string().optional().nullable(),
   fulfillmentMethod: z.enum(["PICKUP", "DELIVERY", "SHIP"]),
   purchaseOrder: z.string().trim().max(120).default(""),
@@ -57,7 +61,6 @@ const updateSchema = z.object({
   id: z.string().min(1),
   expectedRevision: z.string().max(60).optional(),
   issueCustomerOrder: z.boolean().default(false),
-  shippingAddress: shippingAddressSchema.optional(),
   ...invoiceFields,
 });
 const voidSchema = z.object({ action: z.literal("void"), id: z.string().min(1) });
@@ -88,7 +91,8 @@ export async function GET() {
         )
       : Promise.resolve({ rows: [{ commission_rate_bps: 0, custom_pricing_enabled: true }] }),
     database.query(
-      `SELECT o.id,o.display_name,owner.email,owner.display_name AS contact_name
+      `SELECT o.id,o.display_name,owner.email,owner.display_name AS contact_name,
+              ${organizationInvoiceLocationsSql} AS invoice_locations
          FROM organizations o
          JOIN LATERAL (
            SELECT COALESCE(u.retired_original_email,u.email) AS email,u.display_name FROM organization_memberships m
@@ -114,7 +118,8 @@ export async function GET() {
         ),
     database.query(
       `SELECT r.id,r.order_number,r.invoice_number,r.organization_id,r.sales_rep_user_id,r.fulfillment_method,
-              r.purchase_order_number,r.shipping_cents,r.shipping_address_json,r.invoice_notes,r.customer_invoice_notes,
+              r.purchase_order_number,r.shipping_cents,r.shipping_address_json,r.invoice_location_json,
+              r.invoice_notes,r.customer_invoice_notes,
               r.invoice_status,r.invoice_issued_at,r.invoice_expires_at,r.payment_due_at,
               r.payment_terms,r.deposit_percent_bps,r.minimum_installment_percent_bps,
               r.card_fee_rate_bps,r.card_fee_paid_cents,r.amount_paid_cents,
@@ -321,12 +326,14 @@ export async function POST(request: Request) {
         buyer_user_id: string | null;
         contact_email: string;
         shipping_address_json: ShippingAddress | null;
+        invoice_location_json: InvoiceLocation | null;
         revision: string;
       }>(
         `SELECT order_number,invoice_number,organization_id,sales_rep_user_id,fulfillment_method,
                 purchase_order_number,shipping_cents,estimated_total_cents,invoice_notes,customer_invoice_notes,
                 payment_terms,card_fee_rate_bps,sales_tax_cents,
-                invoice_fee_name,invoice_fee_rate_bps,invoice_fee_cents,order_source,buyer_user_id,contact_email,shipping_address_json,
+                invoice_fee_name,invoice_fee_rate_bps,invoice_fee_cents,order_source,buyer_user_id,contact_email,
+                shipping_address_json,invoice_location_json,
                 updated_at::text AS revision
            FROM order_requests r
           WHERE id=$1 AND ${unpaidEditableOrderSql}
@@ -356,6 +363,9 @@ export async function POST(request: Request) {
         [data.id],
       );
       if (!editable.rows.length) return null;
+      const store = await resolveInvoiceLocation(transaction, data.customerId, data.invoiceLocationId,
+        sameCustomer ? prior.invoice_location_json : null);
+      if (store.error) return { locationError: store.error };
       const issue = buyerOrder && data.issueCustomerOrder;
       const priorFee = prior.invoice_fee_name
         ? { name: prior.invoice_fee_name, rateBps: prior.invoice_fee_rate_bps }
@@ -391,14 +401,14 @@ export async function POST(request: Request) {
            invoice_expires_at=CASE WHEN $22 THEN CURRENT_TIMESTAMP+INTERVAL '30 days' ELSE invoice_expires_at END,
            created_by_user_id=CASE WHEN $22 THEN $24 ELSE created_by_user_id END,
            payment_provider=CASE WHEN $22 THEN 'AUTHORIZE_NET' ELSE payment_provider END,
-           shipping_address_json=$25,
+           shipping_address_json=$25,invoice_location_json=$26,
            updated_at=CURRENT_TIMESTAMP
          WHERE id=$1`,
         [data.id, data.customerId, purchaserId, data.fulfillmentMethod,
           recipient, data.purchaseOrder, subtotalCents, hdcpTaxCents,
           data.shippingCents,totalCents,salesRepId,data.notes,commissionRateBps,
           data.paymentTerms,depositPercentBps,minimumInstallmentPercentBps,cardFeeRateBps,
-          fee?.name ?? null,fee?.rateBps ?? 0,feeCents,customerInvoiceNotes,issue,invoiceNumber,staff.id,shippingAddress],
+          fee?.name ?? null,fee?.rateBps ?? 0,feeCents,customerInvoiceNotes,issue,invoiceNumber,staff.id,shippingAddress,store.location ?? null],
       );
       if (methodChanged) {
         const method = { SHIP: "UPS", DELIVERY: "DIRECT_DELIVERY", PICKUP: "PICKUP" }[data.fulfillmentMethod];
@@ -417,7 +427,7 @@ export async function POST(request: Request) {
         [randomUUID(), staff.id, data.customerId, data.id, prior,
           { orderNumber: prior.order_number, totalCents, salesRepId, fulfillmentMethod: data.fulfillmentMethod,
             itemCount: priced.length,paymentTerms:data.paymentTerms,cardFeeRateBps,invoiceFee:fee,invoiceFeeCents:feeCents,
-            customerInvoiceNotes, invoiceNumber, shippingAddress },
+            customerInvoiceNotes, invoiceNumber, shippingAddress, invoiceLocation: store.location },
           issue ? "BUYER_ORDER_INVOICE_ISSUED" : buyerOrder ? "BUYER_ORDER_UPDATED" : "MANUAL_INVOICE_UPDATED"],
       );
       const displayNumber = invoiceNumber ?? prior.order_number;
@@ -443,6 +453,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: false, message: "Enter a Tennessee shipping address before saving this order as Ship." }, { status: 422 });
     if (updated === "invalid-total") return invalidTotal();
     if (updated === "combined-fees") return combinedFees();
+    if ("locationError" in updated)
+      return NextResponse.json({ ok: false, message: updated.locationError }, { status: 422 });
     return NextResponse.json({ ok: true, ...updated });
   }
 
@@ -454,6 +466,9 @@ export async function POST(request: Request) {
   if (totalCents < 1 || totalCents > MAX_INVOICE_TOTAL_CENTS) return invalidTotal();
   if (feeCents > 0 && cardFeeRateBps > 0) return combinedFees();
   const created = await database.transaction(async (transaction) => {
+    const store = await resolveInvoiceLocation(transaction, data.customerId, data.invoiceLocationId);
+    if (store.error) return { locationError: store.error };
+    const shippingAddress = data.fulfillmentMethod === "SHIP" ? data.shippingAddress ?? null : null;
     const invoiceNumber = await issueInvoiceNumber(transaction);
     await transaction.query(
       `INSERT INTO order_requests (
@@ -462,17 +477,18 @@ export async function POST(request: Request) {
          pricing_pending,idempotency_key,payment_status,payment_provider,order_source,created_by_user_id,
          sales_rep_user_id,invoice_status,invoice_issued_at,invoice_expires_at,invoice_notes,commission_rate_bps,
          payment_terms,payment_due_at,deposit_percent_bps,minimum_installment_percent_bps,card_fee_rate_bps,
-         invoice_fee_name,invoice_fee_rate_bps,invoice_fee_cents,customer_invoice_notes
+         invoice_fee_name,invoice_fee_rate_bps,invoice_fee_cents,customer_invoice_notes,
+         shipping_address_json,invoice_location_json
        ) VALUES ($1,$2,$3,$4,$5,'READY_FOR_CHECKOUT',$6,$7,NULLIF($8,''),$9,$10,$11,$12,FALSE,$13,
          'UNPAID','AUTHORIZE_NET','MANUAL_INVOICE',$14,$15,'ISSUED',CURRENT_TIMESTAMP,
          CURRENT_TIMESTAMP+INTERVAL '30 days',NULLIF($16,''),$17,$18,
          CURRENT_TIMESTAMP+CASE WHEN $18='NET_15' THEN INTERVAL '15 days' ELSE INTERVAL '0 days' END,
-         $19,$20,$21,$22,$23,$24,NULLIF($25,''))`,
+         $19,$20,$21,$22,$23,$24,NULLIF($25,''),$26,$27)`,
       [id, orderNumber, invoiceNumber, data.customerId, customer.rows[0].buyer_user_id, data.fulfillmentMethod,
         customer.rows[0].email, data.purchaseOrder, subtotalCents, hdcpTaxCents, data.shippingCents,
         totalCents, randomUUID(), staff.id, salesRepId, data.notes, commissionRateBps,
         data.paymentTerms,depositPercentBps,minimumInstallmentPercentBps,cardFeeRateBps,
-        fee?.name ?? null,fee?.rateBps ?? 0,feeCents,data.customerInvoiceNotes ?? ""],
+        fee?.name ?? null,fee?.rateBps ?? 0,feeCents,data.customerInvoiceNotes ?? "",shippingAddress,store.location ?? null],
     );
     await insertInvoiceItems(transaction, id, priced);
     await transaction.query(
@@ -480,7 +496,7 @@ export async function POST(request: Request) {
        VALUES ($1,$2,$3,'MANUAL_INVOICE_ISSUED','ORDER_REQUEST',$4,$5)`,
       [randomUUID(), staff.id, data.customerId, id, { orderNumber, invoiceNumber, totalCents, salesRepId,
         paymentTerms:data.paymentTerms,cardFeeRateBps,invoiceFee:fee,invoiceFeeCents:feeCents,
-        customerInvoiceNotes: data.customerInvoiceNotes ?? "" }],
+        customerInvoiceNotes: data.customerInvoiceNotes ?? "", shippingAddress, invoiceLocation: store.location }],
     );
     const notification = await queueAndSendEmail(transaction, {
       templateKey: "manual_invoice_issued",
@@ -490,6 +506,8 @@ export async function POST(request: Request) {
     });
     return { invoice: { id, orderNumber: invoiceNumber, totalCents }, emailSent: notification.delivered };
   });
+  if ("locationError" in created)
+    return NextResponse.json({ ok: false, message: created.locationError }, { status: 422 });
   return NextResponse.json({ ok: true, ...created }, { status: 201 });
 }
 
