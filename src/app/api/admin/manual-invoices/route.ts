@@ -6,6 +6,7 @@ import { getStaffIdentity, hasValidRequestOrigin } from "@/lib/server/admin-auth
 import { getDatabase, type Database } from "@/lib/server/database";
 import { queueAndSendEmail } from "@/lib/server/email";
 import { issueInvoiceNumber } from "@/lib/server/invoice-number";
+import { invoicePaymentInstructions, payableInvoiceSql } from "@/lib/server/invoice-link";
 import { publicSiteOrigin } from "@/lib/server/public-origin";
 import { sellingUnits, type SellingUnit } from "@/lib/selling-unit";
 import { invoiceFeeCents, invoiceFeeSchema, MAX_INVOICE_TOTAL_CENTS } from "@/lib/invoice-fee";
@@ -128,6 +129,7 @@ export async function GET() {
               r.commission_earned_cents,r.order_source,r.updated_at::text AS revision,r.submitted_at,
               o.display_name AS customer,rep.display_name AS sales_rep,
               CURRENT_TIMESTAMP<r.invoice_expires_at AND r.invoice_status<>'VOID' AS invoice_available,
+              (${payableInvoiceSql}) AS link_available,
               (${unpaidEditableOrderSql} AND ${orderEditBlockersSql}) AS can_edit,
               (SELECT COALESCE(jsonb_agg(CASE WHEN i.product_snapshot_json->>'lineType'='CUSTOM'
                 THEN jsonb_build_object(
@@ -174,12 +176,16 @@ export async function POST(request: Request) {
   const database = await getDatabase();
   if (parsed.data.action === "void") {
     const scope = staff.role === "SALES_REP" ? "AND sales_rep_user_id=$2" : "";
-    const result = await database.query(
-      `UPDATE order_requests SET invoice_status='VOID',state='DECLINED',updated_at=CURRENT_TIMESTAMP
-        WHERE id=$1 AND order_source='MANUAL_INVOICE' AND payment_status='UNPAID'
-          AND invoice_status='ISSUED' ${scope} RETURNING id`,
-      staff.role === "SALES_REP" ? [parsed.data.id, staff.id] : [parsed.data.id],
-    );
+    const params = staff.role === "SALES_REP" ? [parsed.data.id, staff.id] : [parsed.data.id];
+    const result = await database.transaction(async (transaction) => {
+      await transaction.query(`SELECT id FROM order_requests WHERE id=$1 ${scope} FOR UPDATE`, params);
+      return transaction.query(
+        `UPDATE order_requests r SET invoice_status='VOID',state='DECLINED',updated_at=CURRENT_TIMESTAMP
+          WHERE id=$1 AND order_source='MANUAL_INVOICE' AND payment_status='UNPAID'
+            AND invoice_status='ISSUED' AND ${orderEditBlockersSql} ${scope} RETURNING id`,
+        params,
+      );
+    });
     if (!result.rows[0])
       return NextResponse.json({ ok: false, message: "Only an unpaid, issued invoice can be voided." }, { status: 422 });
     return NextResponse.json({ ok: true });
@@ -401,7 +407,7 @@ export async function POST(request: Request) {
            invoice_expires_at=CASE WHEN $22 THEN CURRENT_TIMESTAMP+INTERVAL '30 days' ELSE invoice_expires_at END,
            created_by_user_id=CASE WHEN $22 THEN $24 ELSE created_by_user_id END,
            payment_provider=CASE WHEN $22 THEN 'AUTHORIZE_NET' ELSE payment_provider END,
-           shipping_address_json=$25,invoice_location_json=$26,
+           shipping_address_json=$25,invoice_location_json=$26,invoice_payment_ref=gen_random_uuid(),
            updated_at=CURRENT_TIMESTAMP
          WHERE id=$1`,
         [data.id, data.customerId, purchaserId, data.fulfillmentMethod,
@@ -437,7 +443,7 @@ export async function POST(request: Request) {
         templateKey: issue ? "manual_invoice_issued" : "manual_invoice_updated",
         recipient,
         subject: issue ? `HiFive invoice ${displayNumber}` : `Updated HiFive invoice ${displayNumber}`,
-        text: `HiFive Supply ${issue ? "issued" : "updated"} invoice ${displayNumber} for $${(totalCents / 100).toFixed(2)}. Sign in to review and pay: ${publicSiteOrigin(request)}/account`,
+        text: `HiFive Supply ${issue ? "issued" : "updated"} invoice ${displayNumber} for $${(totalCents / 100).toFixed(2)}. ${await invoicePaymentInstructions(transaction, data.id, publicSiteOrigin(request))}`,
       });
       return { invoice, emailSent: notification.delivered };
     });
@@ -502,7 +508,7 @@ export async function POST(request: Request) {
       templateKey: "manual_invoice_issued",
       recipient: customer.rows[0].email,
       subject: `HiFive invoice ${invoiceNumber}`,
-      text: `HiFive Supply issued invoice ${invoiceNumber} for $${(totalCents / 100).toFixed(2)}. ${data.paymentTerms === "NET_15" ? "A 50% deposit is due now, later payments must be at least 25% of the original invoice total, and the balance is due within 15 days." : "Payment is due in full."} Sign in to review and pay: ${publicSiteOrigin(request)}/account`,
+      text: `HiFive Supply issued invoice ${invoiceNumber} for $${(totalCents / 100).toFixed(2)}. ${data.paymentTerms === "NET_15" ? "A 50% deposit is due now, later payments must be at least 25% of the original invoice total, and the balance is due within 15 days." : "Payment is due in full."} ${await invoicePaymentInstructions(transaction, id, publicSiteOrigin(request))}`,
     });
     return { invoice: { id, orderNumber: invoiceNumber, totalCents }, emailSent: notification.delivered };
   });

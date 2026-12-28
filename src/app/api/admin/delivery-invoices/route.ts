@@ -5,6 +5,7 @@ import { getAdminIdentity, hasValidRequestOrigin } from "@/lib/server/admin-auth
 import { getDatabase } from "@/lib/server/database";
 import { queueAndSendEmail } from "@/lib/server/email";
 import { issueInvoiceNumber } from "@/lib/server/invoice-number";
+import { invoicePaymentInstructions } from "@/lib/server/invoice-link";
 import { publicSiteOrigin } from "@/lib/server/public-origin";
 import { canIssueDeliveryInvoice, type DeliveryInvoiceCandidate } from "@/lib/delivery-quote";
 import { invoiceFeeCents, invoiceFeeSchema, MAX_INVOICE_TOTAL_CENTS } from "@/lib/invoice-fee";
@@ -108,7 +109,7 @@ export async function POST(request: Request) {
       templateKey: ship ? "shipping_invoice_issued" : "delivery_invoice_issued",
       recipient: invoice.contact_email,
       subject: `HiFive ${chargeLabel} invoice ${invoice.invoice_number}`,
-      text: `HiFive Supply confirmed your ${chargeLabel} charge and issued invoice ${invoice.invoice_number} for $${(invoice.estimated_total_cents / 100).toFixed(2)}. Sign in to your buyer account to review and pay it within 30 days: ${publicSiteOrigin(request)}/account`,
+      text: `HiFive Supply confirmed your ${chargeLabel} charge and issued invoice ${invoice.invoice_number} for $${(invoice.estimated_total_cents / 100).toFixed(2)}. ${await invoicePaymentInstructions(transaction, invoice.id, publicSiteOrigin(request))}`,
     });
     return { invoice, emailSent: notification.delivered };
   });

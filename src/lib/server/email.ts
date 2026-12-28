@@ -10,7 +10,7 @@ export async function queueAndSendEmail(database: Database, input: EmailInput) {
   await database.query(
     `INSERT INTO email_outbox (id, template_key, recipient, subject, text_body)
      VALUES ($1,$2,$3,$4,$5)`,
-    [id, input.templateKey, recipient, input.subject, input.text],
+    [id, input.templateKey, recipient, input.subject, input.text.replace(/\/pay#[A-Za-z0-9_.-]+/g, "/pay#[private link]")],
   );
   const apiKey = process.env.RESEND_API_KEY?.trim();
   const from = process.env.RESEND_FROM_EMAIL?.trim() || process.env.CHAT_FROM_EMAIL?.trim();
