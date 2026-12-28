@@ -41,6 +41,7 @@ type OrderRequestRow = {
   id: string;
   order_number: string;
   invoice_number?: string | null;
+  invoice_revision?: string;
   state: string;
   fulfillment_method: string;
   estimated_total_cents: number | null;
@@ -78,7 +79,7 @@ export async function GET() {
   if (!buyer) return NextResponse.json({ ok: false }, { status: 401 });
   const database = await getDatabase();
   const result = await database.query<OrderRequestRow>(
-    `SELECT r.id, r.order_number, r.invoice_number, r.state, r.fulfillment_method, r.estimated_total_cents,
+    `SELECT r.id, r.order_number, r.invoice_number, r.updated_at::text AS invoice_revision, r.state, r.fulfillment_method, r.estimated_total_cents,
             r.pricing_pending, r.submitted_at, r.payment_status, r.amount_paid_cents,
             r.amount_refunded_cents,r.order_source,r.invoice_status,r.invoice_expires_at,
             r.payment_terms,r.payment_due_at,r.deposit_percent_bps,
@@ -311,6 +312,7 @@ function serializeOrder(row: OrderRequestRow) {
     invoiceExpiresAt: row.invoice_expires_at
       ? new Date(row.invoice_expires_at).toISOString()
       : null,
+    invoiceRevision: row.invoice_revision,
     invoicePayable:
       row.order_source === "MANUAL_INVOICE" &&
       ["ISSUED", "PARTIALLY_PAID"].includes(row.invoice_status ?? "") &&

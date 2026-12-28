@@ -95,8 +95,16 @@ export async function POST(request: Request) {
   if (!parsed.success) return NextResponse.json({ ok: false, message: "The requested operation is invalid." }, { status: 422 });
   const database = await getDatabase();
   const data = parsed.data;
-  await database.transaction(async (transaction) => {
-    if (data.action === "order_status") await transaction.query("UPDATE order_requests SET state=$2, updated_at=CURRENT_TIMESTAMP WHERE id=$1", [data.id, data.state]);
+  const changed = await database.transaction(async (transaction) => {
+    if (data.action === "order_status") {
+      await transaction.query("SELECT id FROM order_requests WHERE id=$1 FOR UPDATE", [data.id]);
+      const pending = await transaction.query(
+        "SELECT 1 FROM payment_transactions WHERE order_request_id=$1 AND status='PENDING' LIMIT 1",
+        [data.id],
+      );
+      if (pending.rows.length) return false;
+      await transaction.query("UPDATE order_requests SET state=$2, updated_at=CURRENT_TIMESTAMP WHERE id=$1", [data.id, data.state]);
+    }
     else if (data.action === "order_note") await transaction.query("INSERT INTO order_request_notes (id,order_request_id,author_user_id,note) VALUES ($1,$2,$3,$4)", [randomUUID(), data.id, admin.id, data.note]);
     else if (data.action === "customer_status") await transaction.query("UPDATE organizations SET status=$2, updated_at=CURRENT_TIMESTAMP WHERE id=$1 AND organization_type='WHOLESALE_BUYER'", [data.id, data.status]);
     else if (data.action === "brand_status") await transaction.query("UPDATE brand_applications SET status=$2, notes=COALESCE($3,notes), updated_at=CURRENT_TIMESTAMP WHERE id=$1", [data.id, data.status, data.notes ?? null]);
@@ -109,7 +117,9 @@ export async function POST(request: Request) {
     else if (data.action === "tier_create") await transaction.query("INSERT INTO wholesale_price_tiers (id,name,minimum_cases,discount_percent) VALUES ($1,$2,$3,$4)", [randomUUID(),data.name,data.minimumCases,data.discountPercent]);
     else if (data.action === "market_update") await transaction.query("INSERT INTO market_settings (country_code,market_name,currency,status,pickup_enabled,delivery_enabled,shipping_notes) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (country_code) DO UPDATE SET market_name=EXCLUDED.market_name,currency=EXCLUDED.currency,status=EXCLUDED.status,pickup_enabled=EXCLUDED.pickup_enabled,delivery_enabled=EXCLUDED.delivery_enabled,shipping_notes=EXCLUDED.shipping_notes,updated_at=CURRENT_TIMESTAMP", [data.countryCode,data.marketName,data.currency,data.status,data.pickupEnabled,data.deliveryEnabled,data.shippingNotes]);
     await transaction.query("INSERT INTO audit_events (id,actor_user_id,action,aggregate_type,aggregate_id,after_json) VALUES ($1,$2,$3,'ADMIN_OPERATION',$4,$5)", [randomUUID(),admin.id,data.action,"id" in data ? data.id : randomUUID(),data]);
+    return true;
   });
+  if (!changed) return NextResponse.json({ ok: false, message: "An order payment is in progress." }, { status: 409 });
   return NextResponse.json({ ok: true });
 }
 

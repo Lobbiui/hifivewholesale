@@ -54,6 +54,7 @@ type BuyerOrder = {
   invoiceStatus: string | null;
   invoiceExpiresAt: string | null;
   invoicePayable: boolean;
+  invoiceRevision: string;
   invoiceAvailable: boolean;
   remainingBalance: number;
   cardFeesPaid: number;
@@ -364,6 +365,7 @@ export default function BuyerAccountPage() {
                       {order.invoiceAvailable ? (
                         <BuyerInvoicePayment
                           invoiceId={order.id}
+                          revision={order.invoiceRevision}
                           amount={order.estimatedTotal}
                           amountPaid={order.amountPaid}
                           paymentTerms={order.paymentTerms}

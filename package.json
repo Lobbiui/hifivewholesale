@@ -20,6 +20,7 @@
     "sales:check": "tsx scripts/scheduled-sales-smoke.ts",
     "reports:check": "tsx scripts/sales-reporting-smoke.ts",
     "invoices:check": "tsx scripts/manual-invoice-smoke.ts",
+    "invoices:links:check": "tsx scripts/invoice-payment-link-smoke.ts",
     "staff:check": "tsx scripts/staff-login-smoke.ts",
     "vendor:check": "tsx scripts/vendor-portal-smoke.ts",
     "account-reuse:check": "tsx scripts/account-access-reuse-smoke.ts",

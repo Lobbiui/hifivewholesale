@@ -1,0 +1,67 @@
+.pay-page {
+  min-height: 100dvh;
+  background: #f5f3f7;
+  color: #221b29;
+  padding: 0 clamp(16px, 5vw, 64px) 32px;
+  font: 1rem/1.5 "DM Sans", Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.pay-brand, .pay-layout, .pay-page footer {
+  width: min(100%, 1110px);
+  margin: 0 auto;
+}
+.pay-brand, .pay-brand div, .pay-brand span, .pay-heading, .pay-line, .pay-totals div, .pay-assurance {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.pay-brand, .pay-heading, .pay-line, .pay-totals div { justify-content: space-between; }
+.pay-brand { padding: 24px 0; }
+.pay-brand div { font-size: 1.3rem; font-weight: 700; letter-spacing: -.04em; }
+.pay-brand span, .pay-assurance { color: #595062; font-size: .89rem; gap: 7px; }
+.pay-layout { display: grid; grid-template-columns: minmax(0, 1.72fr) minmax(320px, 1fr); gap: 24px; align-items: start; }
+.pay-sheet, .pay-panel {
+  background: #fff;
+  border: 1px solid #e4dee8;
+  padding: clamp(20px, 3.6vw, 42px);
+  border-radius: 18px;
+}
+.pay-page h1 { font: 700 clamp(1.6rem, 3vw, 2.15rem)/1.15 "DM Sans", Arial, sans-serif; letter-spacing: -.05em; margin: 0; }
+.pay-heading { flex-wrap: wrap; }
+.pay-heading span { background: #f0e8fb; color: #58328a; font-size: .84rem; font-weight: 700; padding: 4px 10px; border-radius: 7px; }
+.pay-page p { margin: 8px 0 16px; color: #5b5264; }
+.pay-page h2 { color: #694394; font: 700 .82rem/1.4 "DM Sans", Arial, sans-serif; letter-spacing: .065em; text-transform: uppercase; margin: 0 0 9px; }
+.pay-addresses { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(210px,100%),1fr)); gap: 20px; padding: 22px 0 30px; }
+.pay-line { align-items: flex-start; padding: 16px 0; border-top: 1px solid #e8e4eb; }
+.pay-line div div, .pay-line small { font-size: .91rem; color: #63596a; }
+.pay-line b, .pay-totals dd { white-space: nowrap; }
+.pay-totals { padding-top: 12px; border-top: 1px solid #dcd7e2; margin: 0; }
+.pay-totals div { margin-top: 8px; }
+.pay-totals dd { margin: 0; }
+.pay-totals div:last-child { font-size: 1.12rem; font-weight: 700; margin-top: 15px; }
+.pay-notes { margin-top: 22px; white-space: pre-wrap; }
+.pay-panel { padding: clamp(20px, 2.5vw, 32px); border-top: 5px solid #8640d5; }
+.pay-panel > strong { font-size: clamp(2.2rem, 4vw, 3rem); letter-spacing: -.055em; line-height: 1.1; }
+.pay-panel .buyer-invoice-actions, .pay-panel .buyer-installment-summary { display: grid; gap: 14px; margin: 0; min-width: 0; }
+.pay-panel .buyer-installment-summary { padding: 0; background: transparent; border: 0; }
+.pay-panel .buyer-invoice-actions small { color: #574a64; font-size: .92rem; line-height: 1.5; }
+.pay-panel label { display: grid; gap: 6px; margin: 0; font: 600 1rem/1.5 "DM Sans", Arial, sans-serif; text-transform: none; letter-spacing: normal; }
+.pay-panel input { width: 100%; color: #221b29; background: white; font-size: 1rem; }
+.pay-panel .buyer-invoice-actions button { min-height: 54px; width: 100%; font-size: 1rem; color: #fff; background: #7136ba; }
+.pay-panel .buyer-invoice-actions button:disabled { opacity: .6; cursor: wait; }
+.pay-assurance { border-top: 1px solid #e8e4eb; margin-top: 20px; padding-top: 18px; align-items: flex-start; }
+.pay-assurance svg { flex: none; }
+.pay-result { max-width: 570px; margin: 10vh auto; text-align: center; }
+.pay-result svg { color: #28764a; margin-bottom: 18px; }
+.pay-page footer { color: #60596a; padding: 24px 0; font-size: .93rem; text-align: center; }
+.pay-page footer a { color: #6933a9; font-weight: 700; }
+@media (max-width: 820px) {
+  .pay-layout { grid-template-columns: minmax(0,1fr); gap: 16px; }
+  .pay-brand { padding: 16px 0; }
+  .pay-brand img { width: 42px; height: 42px; }
+  .pay-brand div { font-size: 1.05rem; gap: 5px; }
+  .pay-brand span { font-size: .8rem; }
+  .pay-totals div:last-child { font-size: 1rem; }
+  .pay-addresses { gap: 14px; }
+}

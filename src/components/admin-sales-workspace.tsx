@@ -9,6 +9,7 @@ import { RecordOfflinePayment } from "@/components/record-offline-payment";
 import { ApplyAccountCredit } from "@/components/admin-account-credit";
 import type { ShippingAddress } from "@/lib/order-shipping-address";
 
+import { InvoiceLinkActions } from "@/components/invoice-link-actions";
 import { InvoiceLocationSelect } from "@/components/invoice-location-select";
 import { invoiceLocationOptions, selectedInvoiceLocationId, type InvoiceLocation } from "@/lib/invoice-location";
 
@@ -670,6 +671,7 @@ export function AdminSalesWorkspace({ editOrderId = "" }: { editOrderId?: string
                     )}
                   </td>
                   <td>
+                    {Boolean(row.link_available) && <InvoiceLinkActions id={text(row.id)} />}
                     {Boolean(row.can_edit) ? <button type="button" className="admin-button" onClick={() => editInvoice(row)}><Pencil/>{buyerOrder ? "Edit order" : "Edit"}</button> : <small>Editing unavailable</small>}
                     {isInvoiceAdmin && <RecordOfflinePayment invoice={row} reload={load} />}
                     {isInvoiceAdmin && <ApplyAccountCredit invoice={row} reload={load} />}
